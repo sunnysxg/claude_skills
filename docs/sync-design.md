@@ -77,7 +77,9 @@ Antigravity 用已知 UUID 精确定位 transcript，首末实质用户输入决
 `taskboard/SKILL.md` 与同目录的 references 是任务面板技能的共享正文。Claude Code 从源仓直接读，
 Cursor、Codex 和 Antigravity 按 manifest 在 Windows / Linux 上引用同一目录。跨仓家族的运行规则随
 todo_hub 的派发和投递指令更新，技能正文提供[建卡入口](../taskboard/SKILL.md#建卡)和
-[家族验收与收口参考](../taskboard/references/fork-cli.md#子卡交付-ack)。[回复格式](../taskboard/SKILL.md#回复格式)
+[旧卡补挂与交接指引](../taskboard/references/fork-cli.md#旧卡补挂与交接)。子卡验收和家族收口的
+完整判据见 todo_hub `docs/agent/saga.md`「家族」，[回执参考](../taskboard/references/fork-cli.md#子卡交付-ack)
+说明怎么提交。[回复格式](../taskboard/SKILL.md#回复格式)
 逐字镜像发布版 `REPLY_FORMAT_RULE`，供自行发起的会话使用。跨项目的汇报、评论和解释遵循
 [全局沟通规范](../global/COMMON.md#沟通)。
 

@@ -43,7 +43,23 @@
 - `sync.local.json` 是可选且不入 Git 的 machine override。只有需要稳定自定义 `machine_id`、
   改安装根、关闭某个客户端或关闭某项 skill 时，才复制 `sync.local.example.json`；完全采用
   manifest 默认值时无需创建。关闭只停止管理该入口，不自动删除已有链接。
-- Windows 上先预览，再同步 Cursor、Codex 与 Antigravity：
+- Windows 只读版本快照部署（将源码主检出与运行态解耦）：
+
+  ```powershell
+  # 预览（零磁盘修改）
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy_skills.ps1 -DryRun
+  # 发布当前 HEAD（或 CODEX_TASKBOARD_DEPLOY_TARGET_HEAD）到只读快照并自动刷新四端
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy_skills.ps1
+  # 回退到任意历史提交
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy_skills.ps1 -TargetHead <commit-sha>
+  ```
+
+  脚本用 `git archive` 导出不含 `.git` 的不可变只读快照到 `~/.claude/skills-runtime/releases/<12位短SHA>`，
+  安全切换 `~/.claude/skills` 目录联接（若目标为普通真实目录则 fail-closed 报错，不覆盖），
+  随后调用新快照内的 `sync_skills.ps1 -Command Sync -Scope All -RepairLinks`（自动带上源仓
+  `sync.local.json` 并原地更新 `~/.gemini/config/skills.json` 的版本路径），最后按
+  `-KeepReleases`（默认 5）清理更旧快照且永不删除当前活跃版本。
+- Windows 上也可直接对当前目录预览、同步或检查 Cursor、Codex 与 Antigravity：
 
   ```powershell
   # 仅在需要 machine override 时执行下一行
@@ -102,6 +118,7 @@
 
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_deploy_skills.ps1
   ```
 - 归档目录 `~/_sxg/` 各机器独立，skill 首次写入时自动创建。
 

@@ -14,7 +14,9 @@ param(
 
     [string]$ManifestPath,
 
-    [string]$LocalConfigPath
+    [string]$LocalConfigPath,
+
+    [string[]]$LegacySourcePaths
 )
 
 Set-StrictMode -Version Latest
@@ -97,6 +99,11 @@ function Get-LinkTarget {
     $rawTarget = @($Item.Target) | Select-Object -First 1
     if (-not $rawTarget) {
         return $null
+    }
+    if ($rawTarget.StartsWith("\??\")) {
+        $rawTarget = $rawTarget.Substring(4)
+    } elseif ($rawTarget.StartsWith("\\?\")) {
+        $rawTarget = $rawTarget.Substring(4)
     }
     if (-not [System.IO.Path]::IsPathRooted($rawTarget)) {
         $rawTarget = Join-Path (Split-Path -Parent $Item.FullName) $rawTarget
@@ -355,15 +362,60 @@ function Get-ManagedRulePlan {
     }
 }
 
+function Get-ReleasesRootFromSource {
+    param([Parameter(Mandatory)][string]$SourceRoot)
+
+    $normalized = Get-NormalizedPath $SourceRoot
+    $leaf = Split-Path -Leaf $normalized
+    $parent = Split-Path -Parent $normalized
+    if (-not $parent) {
+        return $null
+    }
+    $parentLeaf = Split-Path -Leaf $parent
+    if ($parentLeaf -ieq "releases" -and $leaf -match "^[0-9a-fA-F]{7,40}$") {
+        return Get-NormalizedPath $parent
+    }
+    return $null
+}
+
+function Test-AntigravityRepoEntryMatch {
+    param(
+        [Parameter(Mandatory)][string]$EntryPath,
+        [Parameter(Mandatory)][string]$SourceRoot,
+        [AllowEmptyString()][string]$ReleasesRoot,
+        [AllowEmptyCollection()][string[]]$NormalizedLegacyPaths
+    )
+
+    if (Test-SamePath $EntryPath $SourceRoot) {
+        return $true
+    }
+    if ($ReleasesRoot) {
+        $entryLeaf = Split-Path -Leaf $EntryPath
+        $entryParent = Split-Path -Parent $EntryPath
+        if ($entryParent -and (Test-SamePath $entryParent $ReleasesRoot) -and
+            ($entryLeaf -match "^[0-9a-fA-F]{7,40}$")) {
+            return $true
+        }
+    }
+    foreach ($legacyPath in @($NormalizedLegacyPaths)) {
+        if ($legacyPath -and (Test-SamePath $EntryPath $legacyPath)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Get-AntigravitySkillsJsonPlan {
     param(
         [Parameter(Mandatory)][string]$Client,
         [Parameter(Mandatory)][string]$TargetPath,
         [Parameter(Mandatory)][string]$SourceRoot,
-        [AllowEmptyCollection()][string[]]$SkillRelPaths
+        [AllowEmptyCollection()][string[]]$SkillRelPaths,
+        [AllowEmptyCollection()][string[]]$NormalizedLegacyPaths
     )
 
     $sourcePathForJson = (Get-NormalizedPath $SourceRoot).Replace("\", "/")
+    $releasesRoot = Get-ReleasesRootFromSource $SourceRoot
     $desiredInclude = @($SkillRelPaths)
     $desiredEntry = [ordered]@{
         path = $sourcePathForJson
@@ -438,14 +490,26 @@ function Get-AntigravitySkillsJsonPlan {
     }
 
     $matchIndices = @()
+    $matchedPathChanged = $false
     for ($i = 0; $i -lt $existingEntries.Count; $i += 1) {
         $entryObj = $existingEntries[$i]
         if ($null -eq $entryObj) { continue }
         $entryPathVal = [string](Get-ObjectProperty $entryObj "path")
         if (-not $entryPathVal) { continue }
-        $resolvedEntryPath = Expand-PortablePath -PathValue $entryPathVal -BasePath $targetDir
-        if (Test-SamePath $resolvedEntryPath $SourceRoot) {
+        try {
+            $resolvedEntryPath = Expand-PortablePath -PathValue $entryPathVal -BasePath $targetDir
+        } catch {
+            continue
+        }
+        if (Test-AntigravityRepoEntryMatch `
+            -EntryPath $resolvedEntryPath `
+            -SourceRoot $SourceRoot `
+            -ReleasesRoot $releasesRoot `
+            -NormalizedLegacyPaths $NormalizedLegacyPaths) {
             $matchIndices += $i
+            if (-not (Test-SamePath $resolvedEntryPath $SourceRoot)) {
+                $matchedPathChanged = $true
+            }
         }
     }
 
@@ -453,9 +517,9 @@ function Get-AntigravitySkillsJsonPlan {
         return [PSCustomObject]@{
             Client = $Client
             TargetPath = $TargetPath
-            State = "Malformed"
+            State = "DuplicateRepoEntry"
             DesiredContent = $null
-            Detail = "multiple entries reference the same source repository"
+            Detail = "multiple entries reference the same source repository or its releases"
         }
     }
 
@@ -526,7 +590,13 @@ function Get-AntigravitySkillsJsonPlan {
         TargetPath = $TargetPath
         State = "Stale"
         DesiredContent = $desiredJson
-        Detail = if ($matchIndices.Count -eq 0) { "skills manifest entry will be added" } else { "skills manifest entry differs from declared skills" }
+        Detail = if ($matchIndices.Count -eq 0) {
+            "skills manifest entry will be added"
+        } elseif ($matchedPathChanged) {
+            "skills manifest entry path will be updated to current source"
+        } else {
+            "skills manifest entry differs from declared skills"
+        }
     }
 }
 
@@ -669,6 +739,19 @@ foreach ($clientName in $selectedClients) {
 }
 
 $sourceRoot = Expand-PortablePath -PathValue ([string]$manifest.source_root) -BasePath $repoRoot
+$normalizedLegacySourcePaths = @()
+if ($LegacySourcePaths -and $LegacySourcePaths.Count -gt 0) {
+    foreach ($rawLegacy in $LegacySourcePaths) {
+        if (-not $rawLegacy -or -not $rawLegacy.Trim()) {
+            continue
+        }
+        $expandedLegacy = Expand-PortablePath -PathValue $rawLegacy.Trim() -BasePath $repoRoot
+        $normalizedLegacy = Get-NormalizedPath $expandedLegacy
+        if ($normalizedLegacySourcePaths -notcontains $normalizedLegacy) {
+            $normalizedLegacySourcePaths += $normalizedLegacy
+        }
+    }
+}
 $manageSkills = $Scope -in @("All", "Skills")
 $manageRules = $Scope -in @("All", "Rules")
 $declaredEntries = @()
@@ -785,7 +868,8 @@ foreach ($clientName in $selectedClients) {
             -Client $clientName `
             -TargetPath $clientRoot `
             -SourceRoot $sourceRoot `
-            -SkillRelPaths $clientSkillRelPaths
+            -SkillRelPaths $clientSkillRelPaths `
+            -NormalizedLegacyPaths $normalizedLegacySourcePaths
         continue
     }
 

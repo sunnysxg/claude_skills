@@ -14,7 +14,17 @@
   的真实目录），JSON 畸形或重复本仓条目必须报冲突且不覆盖。
 - Windows 同步器必须保持 `-DryRun`、`Doctor`、幂等、错误链接显式修复，以及普通文件/
   真实目录绝不覆盖；规则同步还必须保持 `Scope=Skills/Rules/All`、原子写入和块外内容
-  保留。测试只使用隔离临时根，不直接拿 live 客户端目录做破坏性验证。
+  保留。Antigravity `skills.json` 同步支持自动识别同 `releases/<hex>` 历史快照路径与
+  `-LegacySourcePaths` 并原地替换，命中多条重复本仓条目时仍报 `DuplicateRepoEntry`
+  冲突且不覆盖。
+- Windows 只读版本快照部署走 `scripts/deploy_skills.ps1`：按 `-TargetHead`（默认取
+  `CODEX_TASKBOARD_DEPLOY_TARGET_HEAD` 或 `HEAD`）用 `git archive` 导出不含 `.git` 的
+  只读快照至 `<RuntimeRoot>/releases/<12位短SHA>`（默认 `~/.claude/skills-runtime`），
+  对非链接真实目录的 `<LinkPath>`（默认 `~/.claude/skills`）fail-closed 拒绝覆盖，
+  切换联接后调用快照内 `sync_skills.ps1 -Command Sync -Scope All -RepairLinks` 刷新
+  四端，并按 `-KeepReleases` 清理更旧快照（永不删除当前活跃版本）；传入历史提交
+  `-TargetHead` 即可幂等回退。隔离回归使用 `scripts/test_sync_rules.ps1` 与
+  `scripts/test_deploy_skills.ps1`，只使用隔离临时根，不直接拿 live 客户端目录做破坏性验证。
 - Linux 同步器必须读取同一 manifest，保持 `--dry-run`、`doctor`、幂等和显式
   `--repair-links`，并与 Windows 保持相同的 `--scope` 与 managed-rule 安全语义；只支持
   Linux，不为未验收的 macOS 暗示兼容性。

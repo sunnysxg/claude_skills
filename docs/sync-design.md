@@ -119,7 +119,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync_skills.ps1 -Com
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync_skills.ps1 -Command Doctor
 ```
 
-默认处理 Cursor 和 Codex 官方根；`-Client` 只能选择 manifest 当前声明的客户端。
+默认处理 Cursor、Codex 与 Antigravity；`-Client` 只能选择 manifest 当前声明的客户端。
+
+Windows 只读版本快照部署（将源码主检出与运行态解耦）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy_skills.ps1 -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy_skills.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy_skills.ps1 -TargetHead <commit-sha>
+```
+
+`deploy_skills.ps1` 按 `-TargetHead`（未传时优先读 `CODEX_TASKBOARD_DEPLOY_TARGET_HEAD`，
+仍空则取 `HEAD`）通过 `git archive` 导出不含 `.git` 的干净文件树，写入 `.deploy-meta.json`
+并递归加只读属性后原子移入 `<RuntimeRoot>/releases/<12位短SHA>`（默认
+`~/.claude/skills-runtime`）。随后安全切换 `<LinkPath>`（默认 `~/.claude/skills`）目录联接
+（遇到普通真实目录或文件 fail-closed 报错，不覆盖），并调用新快照内的
+`sync_skills.ps1 -Command Sync -Scope All -RepairLinks`（显式传入外部 `sync.local.json`
+与 `-LegacySourcePaths`）把四端全部切到新快照；`Get-AntigravitySkillsJsonPlan` 会自动识别
+同 `releases/<hex>` 下的历史快照条目与 `-LegacySourcePaths` 原地替换，匹配多条时仍报
+`DuplicateRepoEntry` 冲突不覆盖。最后清理超出 `-KeepReleases`（默认 5）的最旧版本且永不
+删除当前活跃版本；旧目录被占用时仅输出告警，不使部署失败。隔离回归运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_deploy_skills.ps1
+```
 
 安全规则：
 
@@ -291,7 +314,8 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 | COMMON → Cursor user file rule | 生成专用 alwaysApply `.mdc`，不接管其他规则 | Windows 27 项隔离断言与 vmcc Doctor 通过；新 Cursor task 待行为验收 |
 | COMMON → Codex managed block | 更新公共区块且保留机器私有区块 | Windows 27 项隔离断言、vmcc Doctor 与重复 Sync 通过 |
 | COMMON → Antigravity managed_include | 在 `~/.gemini/AGENTS.md` 维护单行 `@[...](~/.claude/skills/global/COMMON.md)`，块外保留本机规则，运行时实时内联 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机内联验收通过；Linux 待实机复验 |
-| Antigravity skills.json 清单 | 维护 `~/.gemini/config/skills.json` 本仓 `include_only`，保留其他条目，畸形 JSON 报冲突 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机验证通过（含 `hv-analysis` 禁用自动调用）；2026-11-26 新增 `session-log`，Windows 隔离 Sync/Doctor 通过，Linux 待实机复验 |
+| Antigravity skills.json 清单 | 维护 `~/.gemini/config/skills.json` 本仓 `include_only`，保留其他条目，畸形 JSON 或重复本仓条目报冲突；跨版本快照原地替换路径 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机验证通过；2026-11-26 新增 `session-log`；2026-12-16 扩展 `releases/<hex>` 与 `-LegacySourcePaths` 原地替换及 `DuplicateRepoEntry` 冲突保护，PS 5.1/7 隔离回归通过，Linux 待实机复验 |
+| Windows 只读版本快照部署与回退 | `deploy_skills.ps1` 导出不含 `.git` 的只读快照、fail-closed 切换 `~/.claude/skills` 联接、自动刷新四端、按 `-KeepReleases` 清理旧版并支持按 `-TargetHead` 幂等回退 | 2026-12-16 Windows PowerShell 5.1 与 PowerShell 7 隔离回归（`scripts/test_deploy_skills.ps1`）全项通过；本机首次切换与看板 `deployCommand` 接入由下游 `todo-hub` 子卡执行 |
 | 同 task 跨 host session upsert | task ID 不变，记录 host history，私有传输后更新同一文件 | 需先定传输层 |
 | 两个 agent 并行 | 独立 worktree/branch，不共写 checkout | 流程约束 |
 

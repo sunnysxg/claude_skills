@@ -367,7 +367,8 @@ def classify(res: dict, url: str) -> tuple[str, str]:
     page, status = res["html"], res["http"]
     if is_wechat(url) or is_wechat(res.get("final_url", "")):
         ist = re.search(r"item_show_type\s*[=:]\s*'(\d+)'", page)
-        if ist and ist.group(1) == "10" and "content_noencode" in page:
+        # 10 = 短内容；8 = 图文短帖。两者正文都在 content_noencode，配图在 picture_page_info_list。
+        if ist and ist.group(1) in ("8", "10") and "content_noencode" in page:
             return "short", ""
         if 'id="js_content"' in page and ("msg_title" in page or "og:title" in page):
             return "article", ""

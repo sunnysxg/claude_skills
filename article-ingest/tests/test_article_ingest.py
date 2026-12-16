@@ -1,5 +1,6 @@
 """Offline behavior checks; no real vault or network writes."""
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -539,6 +540,178 @@ class IngestTests(unittest.TestCase):
         deleted = a.process({"http": 200, "html": "该内容已被发布者删除"}, url)
         self.assertEqual(deleted["kind"], "deleted")
         self.assertIn("wx:s:abcdefgh", a.url_keys(url))
+
+    def test_find_winexec_lookup_order_and_missing_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            fixed = home / ".taskboard/data/bin" / ("winexec.exe" if os.name == "nt" else "winexec")
+            fixed.parent.mkdir(parents=True)
+            fixed.write_text("stub", encoding="utf-8")
+            override = home / "custom_winexec.exe"
+            override.write_text("stub", encoding="utf-8")
+            with patch.object(a.Path, "home", return_value=home), patch.dict(os.environ, {"ARTICLE_INGEST_WINEXEC": str(override)}):
+                self.assertEqual(a.find_winexec(), str(override))
+            with patch.dict(os.environ, {"ARTICLE_INGEST_WINEXEC": "relative/winexec.exe"}):
+                with self.assertRaises(a.Fail) as failed:
+                    a.find_winexec()
+            self.assertEqual(failed.exception.code, 3)
+            self.assertEqual(failed.exception.payload["status"], "winexec_missing")
+            with patch.object(a.Path, "home", return_value=home), patch.dict(os.environ), patch.object(a.shutil, "which", return_value="/path/winexec"):
+                os.environ.pop("ARTICLE_INGEST_WINEXEC", None)
+                self.assertEqual(a.find_winexec(), "/path/winexec")
+            with patch.object(a.Path, "home", return_value=home), patch.dict(os.environ), patch.object(a.shutil, "which", return_value=None):
+                os.environ.pop("ARTICLE_INGEST_WINEXEC", None)
+                self.assertEqual(a.find_winexec(), str(fixed))
+            fixed.unlink()
+            with patch.object(a.Path, "home", return_value=home), patch.dict(os.environ), patch.object(a.shutil, "which", return_value=None):
+                os.environ.pop("ARTICLE_INGEST_WINEXEC", None)
+                self.assertIsNone(a.find_winexec())
+                with self.assertRaises(a.Fail) as failed:
+                    a.require_winexec()
+            self.assertEqual(failed.exception.code, 3)
+            self.assertEqual(failed.exception.payload["status"], "winexec_missing")
+
+    def test_remote_os_probes_windows_via_winexec_without_bare_ssh(self):
+        a._remote_os.clear()
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[0] == "/bin/winexec":
+                return argparse.Namespace(returncode=0, stdout=b"Windows_NT\r\n", stderr=b"")
+            raise AssertionError(f"must not call bare ssh for Windows host: {cmd}")
+
+        with patch.object(a, "find_winexec", return_value="/bin/winexec"), patch.object(a.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(a.remote_os("winhost"), "windows")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ["/bin/winexec", "winhost"])
+
+    def test_remote_os_falls_through_to_posix_ssh_and_short_circuits_unreachable(self):
+        a._remote_os.clear()
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[0] == "/bin/winexec" and cmd[1] == "linuxhost":
+                return argparse.Namespace(returncode=255, stdout=b"", stderr="bash: powershell: command not found\nwinexec: 连不上 linuxhost（SSH 退出码 127）".encode("utf-8"))
+            if cmd[0] == "ssh" and cmd[-2] == "linuxhost":
+                return argparse.Namespace(returncode=0, stdout=b"Linux\n", stderr=b"")
+            if cmd[0] == "/bin/winexec" and cmd[1] == "downhost":
+                return argparse.Namespace(returncode=255, stdout=b"", stderr="winexec: 连不上 downhost（SSH 退出码 255）".encode("utf-8"))
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        with patch.object(a, "find_winexec", return_value="/bin/winexec"), patch.object(a.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(a.remote_os("linuxhost"), "posix")
+            self.assertEqual(a.remote_os("downhost"), "down")
+        self.assertEqual([c[0] for c in calls], ["/bin/winexec", "ssh", "/bin/winexec"])
+
+    def test_windows_attempt_uses_winexec_and_scp_then_cleans_remote_temp(self):
+        a._remote_os.clear()
+        a._remote_os["winhost"] = "windows"
+        html_bytes = "<html><body><div id=\"js_content\">中文正文</div><meta property=\"og:title\" content=\"标题\"></body></html>".encode("utf-8")
+        sha = hashlib.sha256(html_bytes).hexdigest()
+        remote_tmp = r"C:\Users\demo\AppData\Local\Temp\article_ingest_fake.html"
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs.get("input")))
+            if cmd[0] == "/bin/winexec" and len(cmd) > 5:
+                return argparse.Namespace(
+                    returncode=0,
+                    stdout=f"REMOTE_PATH={remote_tmp}\r\n{a.META_MARK} 200 https://mp.weixin.qq.com/s/abcdefgh\r\nREMOTE_SHA256={sha}\r\n".encode("utf-8"),
+                    stderr=b"",
+                )
+            if cmd[0] == "/bin/scp":
+                self.assertEqual(cmd[-2], "winhost:C:/Users/demo/AppData/Local/Temp/article_ingest_fake.html")
+                Path(cmd[-1]).write_bytes(html_bytes)
+                return argparse.Namespace(returncode=0, stdout=b"", stderr=b"")
+            if cmd[0] == "/bin/winexec":
+                self.assertEqual(cmd[-1], remote_tmp)
+                self.assertIn(b"Remove-Item", kwargs.get("input", b""))
+                return argparse.Namespace(returncode=0, stdout=b"", stderr=b"")
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        with patch.object(a, "find_winexec", return_value="/bin/winexec"), \
+                patch.object(a.shutil, "which", side_effect=lambda name: "/bin/scp" if name == "scp" else None), \
+                patch.object(a.subprocess, "run", side_effect=fake_run), \
+                patch.object(a, "defuddle", return_value="中文正文" * 60):
+            res = a.attempt("ssh:winhost", "https://mp.weixin.qq.com/s/abcdefgh")
+        self.assertEqual(res["kind"], "article")
+        self.assertEqual(res["meta"]["title"], "标题")
+        self.assertEqual([c[0][0] for c in calls], ["/bin/winexec", "/bin/scp", "/bin/winexec"])
+
+    def test_windows_attempt_missing_winexec_fails_without_ssh_fallback(self):
+        a._remote_os.clear()
+        a._remote_os["winhost"] = "windows"
+        with patch.object(a, "find_winexec", return_value=None), \
+                patch.object(a.subprocess, "run", side_effect=AssertionError("must not fall back to bare ssh")):
+            with self.assertRaises(a.Fail) as failed:
+                a.attempt("ssh:winhost", "https://example.com/post")
+        self.assertEqual(failed.exception.code, 3)
+        self.assertEqual(failed.exception.payload["status"], "winexec_missing")
+
+    def test_windows_images_uses_winexec_and_scp_and_cleans_on_mismatch(self):
+        a._remote_os.clear()
+        a._remote_os["winhost"] = "windows"
+        img_bytes = b"\x89PNG\r\n\x1a\n" + b"payload-bytes"
+        sha = hashlib.sha256(img_bytes).hexdigest()
+        remote_tmp = r"C:\Users\demo\AppData\Local\Temp\article_ingest_img.img"
+
+        with tempfile.TemporaryDirectory() as td:
+            source = a.xhs_content(page(images=1), URL)
+            source["via"] = "ssh:winhost"
+            (Path(td) / "source.json").write_text(json.dumps(source), encoding="utf-8")
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd[0] == "/bin/winexec" and len(cmd) > 5:
+                    return argparse.Namespace(
+                        returncode=0,
+                        stdout=f"REMOTE_PATH={remote_tmp}\r\nREMOTE_SHA256={sha}\r\n".encode("utf-8"),
+                        stderr=b"",
+                    )
+                if cmd[0] == "/bin/scp":
+                    Path(cmd[-1]).write_bytes(img_bytes)
+                    return argparse.Namespace(returncode=0, stdout=b"", stderr=b"")
+                if cmd[0] == "/bin/winexec":
+                    return argparse.Namespace(returncode=0, stdout=b"", stderr=b"")
+                raise AssertionError(f"unexpected command: {cmd}")
+
+            with patch.object(a, "find_winexec", return_value="/bin/winexec"), \
+                    patch.object(a.shutil, "which", side_effect=lambda name: "/bin/scp" if name == "scp" else None), \
+                    patch.object(a.subprocess, "run", side_effect=fake_run):
+                out = a.cmd_images(argparse.Namespace(work_dir=td, fetch=None))
+            self.assertEqual(out["status"], "images_ready")
+            self.assertEqual((Path(td) / "images/001.img").read_bytes(), img_bytes)
+            self.assertEqual([c[0] for c in calls], ["/bin/winexec", "/bin/scp", "/bin/winexec"])
+
+            # Verify remote cleanup still runs when scp payload fails SHA-256 check
+            bad_calls = []
+
+            def bad_scp_run(cmd, **kwargs):
+                bad_calls.append(cmd)
+                if cmd[0] == "/bin/winexec" and len(cmd) > 5:
+                    return argparse.Namespace(
+                        returncode=0,
+                        stdout=f"REMOTE_PATH={remote_tmp}\r\nREMOTE_SHA256={sha}\r\n".encode("utf-8"),
+                        stderr=b"",
+                    )
+                if cmd[0] == "/bin/scp":
+                    Path(cmd[-1]).write_bytes(b"corrupted")
+                    return argparse.Namespace(returncode=0, stdout=b"", stderr=b"")
+                if cmd[0] == "/bin/winexec":
+                    return argparse.Namespace(returncode=0, stdout=b"", stderr=b"")
+                raise AssertionError(f"unexpected command: {cmd}")
+
+            with patch.object(a, "find_winexec", return_value="/bin/winexec"), \
+                    patch.object(a.shutil, "which", side_effect=lambda name: "/bin/scp" if name == "scp" else None), \
+                    patch.object(a.subprocess, "run", side_effect=bad_scp_run):
+                with self.assertRaises(a.Fail) as failed:
+                    a.cmd_images(argparse.Namespace(work_dir=td, fetch=None))
+            self.assertEqual(failed.exception.payload["status"], "image_failed")
+            self.assertIn("sha256", failed.exception.payload["detail"])
+            self.assertEqual([c[0] for c in bad_calls], ["/bin/winexec", "/bin/scp", "/bin/winexec"])
 
 
 if __name__ == "__main__":

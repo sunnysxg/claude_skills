@@ -21,17 +21,21 @@ defuddle 走本机 `npx`（Node 自带），首次会从 npm 拉 `defuddle@0.19.
 ## `{WIRING}`
 
 **Windows 机器本机不抓国内站**：`--fetch local` 在 Windows 上直接被脚本拒绝（退出码 3），出网一律
-经 ssh 借别的机器。接线写 ssh config 里的 alias，本机（SeraCC）是：
+借远端机器。接线仍写 ssh config 里的 alias，本机（SeraCC）是：
 
 ```text
 --fetch ssh:lightsail,ssh:sera --gate ssh:lightsail
 ```
 
-- `ssh:lightsail`（Linux）：脚本把自己拷到对方 `~/.cache/article_ingest/` 再在那边跑抓取 +
+- `ssh:lightsail`（Linux）：经 `ssh` 把脚本拷到对方 `~/.cache/article_ingest/` 再在那边跑抓取 +
   分类 + defuddle，只回传 Markdown 或小红书笔记元数据与图片清单。必须这样：SeraCC 到 Lightsail 的链路实测只有约 10 KB/s，
   一个公众号页面有 3.5 MB，回传原始 HTML 会超时（2026-09-16 实测）。
-- `ssh:sera`（Windows，cmd.exe）：远端跑自带的 `curl.exe`，HTML 走局域网回传，本机转换。它是
-  第二条出网——Lightsail 撞验证页时换一个 IP 再试。
+- `ssh:sera`（Windows）：不再对 Windows 主机起裸 `ssh <主机> <命令>`。脚本经 `winexec` 在远端用
+  `curl.exe` 把网页落到远端临时文件并计算 SHA-256，再用 `scp` 取回原始字节、核对校验和后删除远端临时
+  文件，最后在本机转换。它是第二条出网——Lightsail 撞验证页时换一个 IP 再试。
+  `winexec` 先查 PATH，再查固定位置 `~/.taskboard/data/bin/winexec.exe`；也可用环境变量
+  `ARTICLE_INGEST_WINEXEC` 指定完整绝对路径。两处都找不到时直接报错（退出码 3），不退回裸 `ssh`；
+  取回文件另需 PATH 上有 `scp`。
 - `--gate ssh:lightsail`：gate 客户端和它的密钥只在 Lightsail 上（`from=` 限源），查库和写库都经
   那边转。查库索引缓存也在 Lightsail 的 `~/.cache/article_ingest/vault_url_index.json`：第一次
   要把 `_raw/` 与 `Clippings/` 每篇读一遍（60 篇约 5 分钟，逐条打进度），之后只读新增的。
@@ -48,3 +52,5 @@ defuddle 走本机 `npx`（Node 自带），首次会从 npm 拉 `defuddle@0.19.
 - 命令里的 URL 用双引号包住（长链里有 `&`）。
 - `images` 默认沿取页成功的出网传回图片字节；Lightsail 传图慢时可用 `--fetch ssh:sera`。
   正常入口 `ingest` 对应的参数是 `--image-fetch ssh:sera`，网页仍可先走 Lightsail。
+  目标是 Windows 主机时，脚本同样经 `winexec` 在远端落临时文件并用 `scp` 取回（校验 SHA-256 后删除
+  远端临时文件），不经文字输出回传二进制图片，也不起裸 `ssh <主机> <命令>`。

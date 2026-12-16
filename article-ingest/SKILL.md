@@ -141,5 +141,5 @@ Reader 之类第三方抓取服务**（为什么见 `docs/decisions.md`「抓文
 
 `0` 当前步骤完成（drafted / needs_transcription / images_ready / transcribed / ocr_ready / reviewed / written / exists）；`needs_transcription`
 只是交给读图环节，不代表已入库。`1` 拒绝或抓不到（deleted、unfetchable、conflict、
-invalid_draft / transcription_failed / review_failed / review_required）；`2` 链路未就绪；`3` 用法或配置错误（缺 OCR/复核环境、没给 `--fetch` / `--gate`、在 Windows 上
+invalid_draft / transcription_failed / review_failed / review_required）；`2` 链路未就绪；`3` 用法或配置错误（缺 OCR/复核环境、缺 `winexec`/`scp`、没给 `--fetch` / `--gate`、在 Windows 上
 用 `local` 抓取）。

@@ -89,6 +89,24 @@ class DoctorTests(unittest.TestCase):
                 self.assertIs(result["ok"], False)
                 self.assertEqual(result["status"], "degraded")
 
+    def test_windows_fetcher_requires_winexec_and_scp(self):
+        with patch.object(a, "find_winexec", return_value="/bin/winexec"), \
+                patch.object(a.shutil, "which", side_effect=lambda name: "/bin/scp" if name == "scp" else None):
+            code, result = self.run_doctor({"ok": True, "status": "ok", "backup_ok": True}, fetcher="windows")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["checks"]["ssh:test"], "windows")
+
+        with patch.object(a, "find_winexec", return_value=None):
+            code, result = self.run_doctor({"ok": True, "status": "ok", "backup_ok": True}, fetcher="windows")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["checks"]["ssh:test"], "missing winexec")
+
+        with patch.object(a, "find_winexec", return_value="/bin/winexec"), \
+                patch.object(a.shutil, "which", return_value=None):
+            code, result = self.run_doctor({"ok": True, "status": "ok", "backup_ok": True}, fetcher="windows")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["checks"]["ssh:test"], "missing scp")
+
 
 if __name__ == "__main__":
     unittest.main()

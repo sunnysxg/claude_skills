@@ -27,8 +27,10 @@ Machine wiring comes from flags or environment, never from hostnames:
                                    (default ~/.hermes/article_archive/scripts/obsidian_gate.py)
   ARTICLE_INGEST_WORK_ROOT         persistent local drafts/images (default ~/article_archive)
   ARTICLE_INGEST_OCR_PYTHON        optional Python executable with the pinned OCR dependencies
+  ARTICLE_INGEST_WINEXEC           optional absolute path to winexec (default: PATH, then ~/.taskboard/data/bin)
 A Linux ssh fetcher fetches and converts on that host and returns only Markdown (a WeChat page is
-~3.5 MB of HTML); a Windows ssh fetcher (cmd.exe + curl.exe) returns the HTML for local conversion.
+~3.5 MB of HTML); a Windows ssh fetcher runs curl.exe via winexec into a remote temp file, fetches
+the bytes back with scp (SHA-256 verified), removes the remote temp file, and converts locally.
 
 Exit codes: 0 done (drafted / written / already in vault); 1 refused or unfetchable
 (deleted, verify page, conflict, validation); 2 link not ready (gate/ssh unreachable); 3 usage/config.
@@ -50,6 +52,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -120,20 +123,168 @@ def note_urls(text: str) -> list[str]:
     return urls
 
 
-# ---------------------------------------------------------------- ssh transport
+# ---------------------------------------------------------------- ssh / winexec transport
 
 _remote_os: dict[str, str] = {}
 _shipped: set[str] = set()
 
+WIN_PAGE_SCRIPT = (
+    "$tmp = Join-Path ([IO.Path]::GetTempPath()) $args[0]\n"
+    "Write-Output ('REMOTE_PATH=' + $tmp)\n"
+    "& curl.exe -sS -L --compressed --max-time 40 -A $args[2] "
+    "-H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' "
+    "-H 'Accept-Language: zh-CN,zh;q=0.9,en;q=0.8' "
+    "-o $tmp -w '" + META_MARK + " %{http_code} %{url_effective}\\n' -- $args[1]\n"
+    "$code = $LASTEXITCODE\n"
+    "if ($code -eq 0 -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {\n"
+    "  Write-Output ('REMOTE_SHA256=' + (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant())\n"
+    "}\n"
+    "exit $code\n"
+)
+
+WIN_IMAGE_SCRIPT = (
+    "$tmp = Join-Path ([IO.Path]::GetTempPath()) $args[0]\n"
+    "Write-Output ('REMOTE_PATH=' + $tmp)\n"
+    "& curl.exe -f -sS -L --max-time 60 -A $args[2] -o $tmp -- $args[1]\n"
+    "$code = $LASTEXITCODE\n"
+    "if ($code -eq 0 -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {\n"
+    "  Write-Output ('REMOTE_SHA256=' + (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant())\n"
+    "}\n"
+    "exit $code\n"
+)
+
+WIN_CLEANUP_SCRIPT = "Remove-Item -LiteralPath $args[0] -Force -ErrorAction SilentlyContinue\n"
+
+
+def default_winexec_path() -> Path:
+    return Path.home() / ".taskboard" / "data" / "bin" / ("winexec.exe" if os.name == "nt" else "winexec")
+
+
+def find_winexec() -> str | None:
+    override = os.environ.get("ARTICLE_INGEST_WINEXEC")
+    if override:
+        binary = Path(override).expanduser()
+        if not binary.is_absolute() or not binary.is_file():
+            raise Fail(3, {"ok": False, "status": "winexec_missing",
+                           "detail": "ARTICLE_INGEST_WINEXEC must be an existing absolute executable path"})
+        return str(binary)
+    found = shutil.which("winexec")
+    if found:
+        return found
+    candidate = default_winexec_path()
+    if candidate.is_file():
+        return str(candidate)
+    return None
+
+
+def require_winexec() -> str:
+    found = find_winexec()
+    if not found:
+        raise Fail(3, {"ok": False, "status": "winexec_missing",
+                       "detail": f"winexec not found in PATH or {default_winexec_path()}; install winexec or set ARTICLE_INGEST_WINEXEC"})
+    return found
+
+
+def require_scp() -> str:
+    found = shutil.which("scp")
+    if not found:
+        raise Fail(3, {"ok": False, "status": "scp_missing", "detail": "scp not found in PATH"})
+    return found
+
+
+def _looks_like_windows_ssh_rejection(stderr: str) -> bool:
+    low = stderr.lower()
+    return (
+        "winexec" in low
+        or "'uname'" in low
+        or "is not recognized as an internal or external command" in low
+        or "不是内部或外部命令" in stderr
+        or "commandnotfoundexception" in low
+    )
+
+
+def _parse_win_meta(out: str) -> tuple[str | None, str | None]:
+    remote_path = remote_sha = None
+    for ln in out.splitlines():
+        if ln.startswith("REMOTE_PATH="):
+            remote_path = ln.split("=", 1)[1].strip() or None
+        elif ln.startswith("REMOTE_SHA256="):
+            remote_sha = ln.split("=", 1)[1].strip().lower() or None
+    return remote_path, remote_sha
+
+
+def win_cleanup(winexec: str, alias: str, remote_path: str) -> None:
+    try:
+        r = subprocess.run(
+            [winexec, alias, "--timeout", "30", "--", remote_path],
+            input=WIN_CLEANUP_SCRIPT.encode("utf-8"),
+            capture_output=True,
+            timeout=45,
+        )
+        if r.returncode != 0:
+            log(f"remote temp cleanup failed on {alias} ({remote_path}): rc={r.returncode}")
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log(f"remote temp cleanup error on {alias} ({remote_path}): {e}")
+
+
+def _scp_fetch(scp: str, alias: str, remote_path: str, expected_sha: str | None, timeout: int = 90) -> bytes:
+    scp_remote = remote_path.replace("\\", "/")
+    with tempfile.TemporaryDirectory(prefix="article_ingest_scp_") as td:
+        local = Path(td) / "payload"
+        r = subprocess.run(
+            [scp, "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", f"{alias}:{scp_remote}", str(local)],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+        if r.returncode != 0 or not local.is_file():
+            err = r.stderr.decode("utf-8", "replace").strip()[-300:]
+            raise RuntimeError(f"scp failed (rc={r.returncode}): {err}" if err else f"scp failed (rc={r.returncode})")
+        data = local.read_bytes()
+        if expected_sha and hashlib.sha256(data).hexdigest() != expected_sha:
+            raise RuntimeError("scp transfer integrity check failed (sha256 mismatch)")
+        return data
+
 
 def remote_os(alias: str) -> str:
     if alias not in _remote_os:
+        winexec = find_winexec()
+        if winexec:
+            try:
+                r = subprocess.run(
+                    [winexec, alias, "--timeout", "15"],
+                    input=b"Write-Output $env:OS\n",
+                    capture_output=True,
+                    timeout=40,
+                )
+                out = r.stdout.decode("utf-8", "replace").strip()
+                err = r.stderr.decode("utf-8", "replace")
+                if r.returncode == 0 and "Windows_NT" in out:
+                    _remote_os[alias] = "windows"
+                    return _remote_os[alias]
+                if r.returncode == 255 and re.search(r"SSH\s*(?:退出码|exit(?:\s+code)?)\s*255\b", err, re.I):
+                    _remote_os[alias] = "down"
+                    return _remote_os[alias]
+            except subprocess.TimeoutExpired:
+                _remote_os[alias] = "down"
+                return _remote_os[alias]
+            except OSError:
+                pass
         try:
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, "echo %OS%"],
-                               capture_output=True, stdin=subprocess.DEVNULL, timeout=40)
-            out = r.stdout.decode("utf-8", "replace").strip()
-            _remote_os[alias] = "windows" if "Windows_NT" in out else ("posix" if r.returncode == 0 else "down")
-        except subprocess.TimeoutExpired:
+            r = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, "uname -s"],
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=40,
+            )
+            err = r.stderr.decode("utf-8", "replace")
+            if r.returncode == 0 and r.stdout.decode("utf-8", "replace").strip():
+                _remote_os[alias] = "posix"
+            elif _looks_like_windows_ssh_rejection(err):
+                _remote_os[alias] = "windows"
+            else:
+                _remote_os[alias] = "down"
+        except (subprocess.TimeoutExpired, OSError):
             _remote_os[alias] = "down"
     return _remote_os[alias]
 
@@ -263,6 +414,88 @@ def attempt_local(url: str) -> dict:
     return process(run_curl(curl_args(url), url), url)
 
 
+def win_fetch_page(alias: str, url: str) -> dict:
+    winexec = require_winexec()
+    scp = require_scp()
+    t0 = time.time()
+    fname = f"article_ingest_{uuid.uuid4().hex}.html"
+    ua = MOBILE_UA if is_xhs(url) else UA
+    remote_path = None
+    try:
+        try:
+            r = subprocess.run(
+                [winexec, alias, "--timeout", "70", "--", fname, url, ua],
+                input=WIN_PAGE_SCRIPT.encode("utf-8"),
+                capture_output=True,
+                timeout=90,
+            )
+        except subprocess.TimeoutExpired as e:
+            if e.stdout:
+                text = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else e.stdout
+                remote_path, _ = _parse_win_meta(text)
+            return {"http": 0, "html": "", "network": "timeout", "secs": round(time.time() - t0, 1)}
+        except OSError as e:
+            return {"http": 0, "html": "", "network": f"winexec error: {e}", "secs": round(time.time() - t0, 1)}
+        out = r.stdout.decode("utf-8", "replace")
+        err = r.stderr.decode("utf-8", "replace")
+        remote_path, remote_sha = _parse_win_meta(out)
+        m = re.search(META_MARK + r" (\d{3}) (\S*)", out + "\n" + err)
+        http_code = int(m.group(1)) if m else 0
+        final_url = m.group(2) if m else url
+        if r.returncode != 0 or not m or http_code == 0:
+            detail = err.replace(META_MARK, "").strip()[-300:] or f"winexec/curl rc={r.returncode}"
+            return {"http": http_code, "final_url": final_url, "html": "", "secs": round(time.time() - t0, 1), "network": detail}
+        if remote_path and remote_sha:
+            try:
+                data = _scp_fetch(scp, alias, remote_path, remote_sha, timeout=90)
+            except (subprocess.TimeoutExpired, RuntimeError, OSError) as e:
+                return {"http": 0, "final_url": final_url, "html": "", "secs": round(time.time() - t0, 1), "network": str(e)}
+        else:
+            data = b""
+        return {"http": http_code, "final_url": final_url,
+                "html": data.decode("utf-8", "replace"), "secs": round(time.time() - t0, 1)}
+    finally:
+        if remote_path:
+            win_cleanup(winexec, alias, remote_path)
+
+
+def win_fetch_image(alias: str, url: str, page: int) -> bytes:
+    winexec = require_winexec()
+    scp = require_scp()
+    fname = f"article_ingest_{uuid.uuid4().hex}.img"
+    remote_path = None
+    try:
+        try:
+            r = subprocess.run(
+                [winexec, alias, "--timeout", "80", "--", fname, url, MOBILE_UA],
+                input=WIN_IMAGE_SCRIPT.encode("utf-8"),
+                capture_output=True,
+                timeout=100,
+            )
+        except subprocess.TimeoutExpired as e:
+            if e.stdout:
+                text = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else e.stdout
+                remote_path, _ = _parse_win_meta(text)
+            raise Fail(1, {"ok": False, "status": "image_failed", "page": page, "detail": "timeout"})
+        except OSError as e:
+            raise Fail(1, {"ok": False, "status": "image_failed", "page": page, "detail": f"winexec error: {e}"})
+        out = r.stdout.decode("utf-8", "replace")
+        err = r.stderr.decode("utf-8", "replace")
+        remote_path, remote_sha = _parse_win_meta(out)
+        if r.returncode != 0 or not remote_path or not remote_sha:
+            detail = err.strip()[-300:] or f"winexec/curl rc={r.returncode}"
+            raise Fail(1, {"ok": False, "status": "image_failed", "page": page, "detail": detail})
+        try:
+            return _scp_fetch(scp, alias, remote_path, remote_sha, timeout=90)
+        except subprocess.TimeoutExpired:
+            raise Fail(1, {"ok": False, "status": "image_failed", "page": page, "detail": "scp timeout"})
+        except (RuntimeError, OSError) as e:
+            raise Fail(1, {"ok": False, "status": "image_failed", "page": page, "detail": str(e)})
+    finally:
+        if remote_path:
+            win_cleanup(winexec, alias, remote_path)
+
+
 def attempt(spec: str, url: str) -> dict:
     if spec == "local":
         if os.name == "nt":
@@ -280,9 +513,7 @@ def attempt(spec: str, url: str) -> dict:
         if "kind" not in res:
             res = {"kind": "network", "reason": f"{res.get('status')}: {res.get('detail', '')}"}
         return {"via": spec, **res}
-    # Windows over cmd.exe: double-quote every argument; curl.exe ships with Windows 10+.
-    remote = "curl.exe " + " ".join('"' + a.replace('"', "") + '"' for a in curl_args(url)[1:])
-    res = run_curl(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, remote], url)
+    res = win_fetch_page(alias, url)
     return {"via": spec, **process(res, url)}
 
 
@@ -695,23 +926,39 @@ def cmd_images(args) -> dict:
         if getattr(args, "skip_existing", False) and (work / item["file"]).is_file():
             continue
         log(f"image {item['page']}/{len(source['images'])} via {spec}")
-        cmd = ["curl", "-f", "-sS", "-L", "--max-time", "60", "-A", MOBILE_UA, item["url"]]
         if spec.startswith("ssh:"):
             alias = spec[4:]
-            if remote_os(alias) == "windows":
-                remote = "curl.exe " + " ".join('"' + a.replace('"', '') + '"' for a in cmd[1:])
+            kind = remote_os(alias)
+            if kind == "down":
+                raise Fail(1, {"ok": False, "status": "image_failed", "page": item["page"],
+                               "detail": f"ssh {alias} unreachable"})
+            if kind == "windows":
+                data = win_fetch_image(alias, item["url"], item["page"])
             else:
-                remote = shlex.join(cmd)
-            cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, remote]
-        elif spec != "local" or os.name == "nt":
+                cmd = ["curl", "-f", "-sS", "-L", "--max-time", "60", "-A", MOBILE_UA, item["url"]]
+                ssh_cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, shlex.join(cmd)]
+                try:
+                    r = subprocess.run(ssh_cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=90)
+                except subprocess.TimeoutExpired:
+                    raise Fail(1, {"ok": False, "status": "image_failed", "page": item["page"], "detail": "timeout"})
+                if r.returncode:
+                    raise Fail(1, {"ok": False, "status": "image_failed", "page": item["page"],
+                                   "detail": "download failed or not an image; refresh the share link with fetch"})
+                data = r.stdout
+        elif spec == "local" and os.name != "nt":
+            cmd = ["curl", "-f", "-sS", "-L", "--max-time", "60", "-A", MOBILE_UA, item["url"]]
+            try:
+                r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=90)
+            except subprocess.TimeoutExpired:
+                raise Fail(1, {"ok": False, "status": "image_failed", "page": item["page"], "detail": "timeout"})
+            if r.returncode:
+                raise Fail(1, {"ok": False, "status": "image_failed", "page": item["page"],
+                               "detail": "download failed or not an image; refresh the share link with fetch"})
+            data = r.stdout
+        else:
             raise Fail(3, {"ok": False, "status": "config_invalid", "detail": "use one ssh:<alias> fetcher on Windows"})
-        try:
-            r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=90)
-        except subprocess.TimeoutExpired:
-            raise Fail(1, {"ok": False, "status": "image_failed", "page": item["page"], "detail": "timeout"})
-        data = r.stdout
         image = data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF8")) or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
-        if r.returncode or not image:
+        if not image:
             raise Fail(1, {"ok": False, "status": "image_failed", "page": item["page"],
                            "detail": "download failed or not an image; refresh the share link with fetch"})
         path = work / item["file"]
@@ -1228,7 +1475,16 @@ def cmd_doctor(args) -> dict:
         if spec == "local":
             checks[spec] = "refused on Windows" if os.name == "nt" else ("ok" if shutil.which("curl") else "missing curl")
         elif spec.startswith("ssh:"):
-            checks[spec] = remote_os(spec[4:])
+            kind = remote_os(spec[4:])
+            if kind == "windows":
+                if not find_winexec():
+                    checks[spec] = "missing winexec"
+                elif not shutil.which("scp"):
+                    checks[spec] = "missing scp"
+                else:
+                    checks[spec] = "windows"
+            else:
+                checks[spec] = kind
         else:
             checks[spec] = "invalid spec"
     checks["npx"] = find_npx() or "missing"

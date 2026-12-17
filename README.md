@@ -94,8 +94,9 @@
   [`references/windows.md`](mmd-explain/references/windows.md)，在 Linux 使用
   [`references/linux.md`](mmd-explain/references/linux.md)。浏览器、renderer 和字体由各平台
   doctor 自动探测，机器私有路径仅通过本机环境变量覆盖，不写进 Git。
-- [global/COMMON.md](global/COMMON.md) 是跨客户端全局规则的唯一维护源。四个客户端用不同
-  的薄适配读取同一正文：
+- [global/COMMON.md](global/COMMON.md) 是跨客户端全局规则的唯一维护源，现承载全局合伙人宪章
+  `Ethos`（人类编辑母本位于 Obsidian 主库 `1-Zettelkasten/2201-4 Ethos.md`，仓内为剥离双链的
+  Agent 纯净版加末尾跨端机械约定）。四个客户端用不同的薄适配读取同一正文：
   - Claude：`~/.claude/CLAUDE.md` 导入 `skills/global/CLAUDE.md`，后者只含
     `@COMMON.md`；机器特有内容可继续放在用户级文件的导入行下面。
   - Cursor：同步器生成用户级

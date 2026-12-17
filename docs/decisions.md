@@ -374,3 +374,16 @@ brain 目录修改时间选最近会话」「用执行归档的时间补缺」�
 `session-log` 纳入现有 Antigravity 技能清单。
 
 出处：CLAUDESKILLS-71 验收标准；Windows `agy 1.5.17` transcript 实测。
+
+## 2026-12-17 全局 COMMON.md 重写为合伙人宪章 Ethos 并以主库 2201-4 为母本
+
+状态：现行
+
+在「结合 gstack 工作哲学与过去数月看板实战经验重写跨客户端常驻规则，同时一次收口常驻规则瘦身与 AI 执行成本函数改写」的场景下，面对「既要让所有本地与远端会话启动即对齐合伙人价值函数、不破坏四端既有同步链路，又要方便人类在 Obsidian 主库持续打磨且压住常驻行数预算」的顾虑，选「仍用单文件 `global/COMMON.md` 承载剥离双链后的自包含 `Ethos` 正文加末尾极简跨端机械约定，并以 Obsidian 主库 `1-Zettelkasten/2201-4 Ethos.md` 为人类编辑母本」，否「拆成 `ETHOS.md` + `COMMON.md` 双文件并改造四端同步器」「做成只挂双链指针的目录式 hub 卡」「保留旧版装机说明框定、决策包仪式、Claude 专属回退长文与强制先读 `git-workflow` 条款」，以达「四端加载链路与只读快照部署零改动平滑切换、每个新会话零跳转读懂完整价值函数与边界、总行数压在常驻预算内」，接受「主库母本与仓内投影形成显式双点同步（母本保留双链而不放跨端机械约定，修订后同步剥离双链更新 `global/COMMON.md`）」。
+
+否决理由：
+- `ETHOS.md` + `COMMON.md` 双文件拆分：`global/CLAUDE.md`、`skills.manifest.json` 的 `managed_rules`、四端规则投影以及远端经 SSH 直读 `global/COMMON.md` 的链路均已围绕单文件稳定运行；剩余机械约定压缩后仅十余行，为十余行拆双文件并改同步器纯属徒增活动部件（违反 `Less is More`）。
+- 纯链接目录式 hub 卡：常驻宪章的读者包括零上下文起动的跨项目 agent 会话，不能假设或要求每个会话开局先跨机调工具去翻主库子卡；核心价值函数与原则必须就地自包含（`Self-Contain`）。
+- 保留旧版装机框定、决策包、Claude 专属回退长文与强制读 `git-workflow` 条款：旧版按「新机器装机手册」框定冲淡了合伙人定位；固定格式的「决策包」在实践中低效且已被「摊开每个选项获得了什么、放弃了什么」取代；Claude 项目级 `CLAUDE.md` 回退细节已下沉至 `neat-freak/references/agent-paths.md`，Git 写操作已由 `git-workflow` 的 skill description 按需触发，留在常驻层只会挤占每轮上下文预算。
+
+出处：CLAUDESKILLS-84（评论 18、19 Sarah 拍板第六稿首发上线版，实施子卡 CLAUDESKILLS-89 与 OBSIDIANPLAY-271）；合炉收口 CLAUDESKILLS-82（常驻规则瘦身清理）与 OBSIDIANPLAY-242（AI 执行成本塌缩与工期预期改写）。

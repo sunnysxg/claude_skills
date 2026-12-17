@@ -81,7 +81,7 @@ todo_hub 的派发和投递指令更新，技能正文提供[建卡入口](../ta
 完整判据见 todo_hub `docs/agent/saga.md`「家族」，[回执参考](../taskboard/references/fork-cli.md#子卡交付-ack)
 说明怎么提交。[回复格式](../taskboard/SKILL.md#回复格式)
 逐字镜像发布版 `REPLY_FORMAT_RULE`，供自行发起的会话使用。跨项目的汇报、评论和解释遵循
-[全局沟通规范](../global/COMMON.md#沟通)。
+[全局合伙人宪章](../global/COMMON.md#5-注意力杠杆--结论先行)。
 
 ## 3. Windows 使用方法
 

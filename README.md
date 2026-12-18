@@ -9,8 +9,8 @@
 在 [docs/decisions.md](docs/decisions.md)，格式与门限见 conventions.md §13。
 
 项目规则正文统一维护在 `AGENTS.md`，同目录 `CLAUDE.md` 只留导入与守卫两行；新建和收口
-都沿用这一形态，不向指针追加项目偏好。模板见 [COMMON 的项目规则约定](global/COMMON.md#项目规则文件)，
-加载模式和版本差异见 [跨平台共存策略](neat-freak/references/agent-paths.md#跨平台共存策略)。
+都沿用这一形态，不向指针追加项目偏好。总纲见 [Ethos 的机械约定](global/ETHOS.md#机械约定)，
+两行指针模板与加载模式差异见 [跨平台共存策略](neat-freak/references/agent-paths.md#跨平台共存策略)。
 用户级全局适配链保持下文的部署方式。
 
 ## Skills
@@ -103,30 +103,36 @@
   [`references/windows.md`](mmd-explain/references/windows.md)，在 Linux 使用
   [`references/linux.md`](mmd-explain/references/linux.md)。浏览器、renderer 和字体由各平台
   doctor 自动探测，机器私有路径仅通过本机环境变量覆盖，不写进 Git。
-- [global/COMMON.md](global/COMMON.md) 是跨客户端全局规则的唯一维护源，现承载全局合伙人宪章
-  `Ethos`（人类编辑母本位于 Obsidian 主库 `1-Zettelkasten/2201-4 Ethos.md`，仓内为剥离双链的
-  Agent 纯净版加末尾跨端机械约定）。四个客户端用不同的薄适配读取同一正文：
+- [global/ETHOS.md](global/ETHOS.md) 是跨客户端全局规则的唯一维护源，承载全局合伙人宪章
+  `Ethos`（人类编辑母本位于 Obsidian 主库 `1-Zettelkasten/2201-4 Ethos.md`，通过确定性脚本
+  `python scripts/compile_ethos.py` 提取正文、将双链浓缩为极短 `[[编号]]` 索引、拼接末尾跨端机械约定，
+  并内置 CRLF + Antigravity 标记块 `< 24,000` UTF-8 字节门禁；可用 `--check` 校验同步状态）。
+  四个客户端用不同的薄适配读取同一正文：
   - Claude：`~/.claude/CLAUDE.md` 导入 `skills/global/CLAUDE.md`，后者只含
-    `@COMMON.md`；机器特有内容可继续放在用户级文件的导入行下面。
+    `@ETHOS.md`；机器特有内容可继续放在用户级文件的导入行下面。
   - Cursor：同步器生成用户级
-    `~/.cursor/rules/claude-skills-common.mdc`（`alwaysApply: true`）。这是当前 Cursor
-    3.9.16 的文件化 User Rule；同步器只管理这一文件，不接管整个 `rules/` 目录。
+    `~/.cursor/rules/claude-skills-ethos.mdc`（`alwaysApply: true`）。这是当前 Cursor
+    3.9.16 的文件化 User Rule；同步器只管理这一文件，不接管整个 `rules/` 目录，并在升级时安全清理
+    确含旧受管标记的 `claude-skills-common.mdc`（未受管同名文件绝不误删）。
   - Codex：同步器只替换 `~/.codex/AGENTS.md` 的
-    `<!-- BEGIN/END claude_skills:global-common -->` 标记区块，块外本机规则原样保留。
+    `<!-- BEGIN/END claude_skills:global-ethos -->` 标记区块（遇到单段合法旧标记
+    `claude_skills:global-common` 时原地平滑升级替换），块外本机规则原样保留。
   - Antigravity：同步器在 `~/.gemini/AGENTS.md` 的
-    `<!-- BEGIN/END claude_skills:global-common -->` 标记区块内维护单行原生内联
-    `@[Global Common Rules](~/.claude/skills/global/COMMON.md)`（`managed_include` 模式），
-    块外本机规则原样保留；日常改 `COMMON.md` 后下一轮自动生效，无需重跑同步，`Doctor`
-    负责检查入口完整。
-  - Hermes（Lightsail 上的常驻助手）不归本仓同步器管：COMMON 由私有仓的脚本从管理机推进
+    `<!-- BEGIN/END claude_skills:global-ethos -->` 标记区块内维护单行原生内联
+    `@[Global Ethos](~/.claude/skills/global/ETHOS.md)`（`managed_include` 模式，同样支持旧标记
+    `global-common` 原地升级），块外本机规则原样保留；日常改 `ETHOS.md` 后下一轮自动生效，无需重跑同步，
+    `Doctor` 负责检查入口完整。
+  - Hermes（Lightsail 上的常驻助手）不归本仓同步器管：规则正文由私有仓的脚本从管理机推进
     它的 `SOUL.md`，skills 没有同步。接入评估与方案见
     [docs/sync-design.md](docs/sync-design.md) §10。
-- 首次接线或 COMMON 更新后，用新 task 验证实际加载；Cursor 如未立即刷新，执行 Reload
-  Window 后在 Settings → Rules 确认 `claude-skills-common` 出现在用户规则中。
-- 规则投影与 skill 链接分别计数。同步器遇到畸形标记、目录/reparse target，或同名但没有
-  管理标记的 Cursor 文件时只报冲突，不覆盖。Windows 隔离回归可运行：
+- 首次接线或 `ETHOS.md` 更新后，用新 task 验证实际加载；Cursor 如未立即刷新，执行 Reload
+  Window 后在 Settings → Rules 确认 `claude-skills-ethos` 出现在用户规则中。
+- 规则投影与 skill 链接分别计数。同步器遇到畸形标记、新旧标记并存、目录/reparse target，或同名但没有
+  管理标记的目标 Cursor 文件时只报冲突，不覆盖。编译校验与 Windows 隔离回归可运行：
 
   ```powershell
+  python scripts/compile_ethos.py --check
+  python -B -m unittest scripts/test_compile_ethos.py
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_deploy_skills.ps1
   ```

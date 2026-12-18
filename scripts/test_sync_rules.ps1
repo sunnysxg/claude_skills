@@ -149,18 +149,19 @@ function Invoke-SyncRules {
 try {
     New-Item -ItemType Directory -Path $tempRoot | Out-Null
     $sourceRoot = Join-Path $tempRoot "source"
-    $commonPath = Join-Path $sourceRoot "global\COMMON.md"
-    $cursorPath = Join-Path $tempRoot "cursor\rules\claude-skills-common.mdc"
+    $ethosPath = Join-Path $sourceRoot "global\ETHOS.md"
+    $cursorPath = Join-Path $tempRoot "cursor\rules\claude-skills-ethos.mdc"
+    $legacyCursorPath = Join-Path $tempRoot "cursor\rules\claude-skills-common.mdc"
     $codexPath = Join-Path $tempRoot "codex\AGENTS.md"
     $agyRulePath = Join-Path $tempRoot "antigravity\AGENTS.md"
     $agySkillsJsonPath = Join-Path $tempRoot "antigravity\config\skills.json"
     $manifestPath = Join-Path $tempRoot "manifest.json"
     $localConfigPath = Join-Path $tempRoot "local.json"
-    $agyIncludeLine = "@[Global Common Rules](~/.claude/skills/global/COMMON.md)"
+    $agyIncludeLine = "@[Global Ethos](~/.claude/skills/global/ETHOS.md)"
 
     $cjkRule = "- " + [char]0x89C4 + [char]0x5219 + [char]0x4E00
     $newCjkRule = "- " + [char]0x65B0 + [char]0x89C4 + [char]0x5219
-    Write-Utf8 $commonPath "# Common`n`n$cjkRule`n- Rule two`n"
+    Write-Utf8 $ethosPath "# Ethos`n`n$cjkRule`n- Rule two`n"
     Write-Utf8 (Join-Path $sourceRoot "demo-skill\SKILL.md") "---`nname: demo-skill`ndescription: demo`n---`nbody`n"
     $manifest = [ordered]@{
         version = 1
@@ -189,13 +190,15 @@ try {
         }
         managed_rules = @(
             [ordered]@{
-                name = "global-common"
-                source = "global/COMMON.md"
+                name = "global-ethos"
+                legacy_names = @("global-common")
+                source = "global/ETHOS.md"
                 platforms = @("windows", "linux")
                 targets = @(
                     [ordered]@{
                         client = "cursor"
                         path = $cursorPath
+                        legacy_paths = @($legacyCursorPath)
                         mode = "cursor_mdc"
                     },
                     [ordered]@{
@@ -249,11 +252,12 @@ try {
     $codexContent = [System.IO.File]::ReadAllText($codexPath)
     $agyRuleContent = [System.IO.File]::ReadAllText($agyRulePath)
     Assert-True ($cursorContent.StartsWith("---`n")) "Cursor rule must start with MDC frontmatter"
+    Assert-True ($cursorContent.Contains("description: Global rules generated from claude_skills/global/ETHOS.md")) "Cursor rule frontmatter must reference global/ETHOS.md"
     Assert-True ($cursorContent.Contains("alwaysApply: true")) "Cursor rule must always apply"
-    Assert-True ($cursorContent.Contains("<!-- BEGIN claude_skills:global-common -->")) "Cursor rule must contain managed markers"
-    Assert-True ($codexContent.Contains($cjkRule)) "Codex block must contain COMMON body"
+    Assert-True ($cursorContent.Contains("<!-- BEGIN claude_skills:global-ethos -->")) "Cursor rule must contain managed markers"
+    Assert-True ($codexContent.Contains($cjkRule)) "Codex block must contain ETHOS body"
     Assert-True ($agyRuleContent.Contains($agyIncludeLine)) "Antigravity rule must contain live include line"
-    Assert-True (-not $agyRuleContent.Contains($cjkRule)) "Antigravity managed_include must not duplicate COMMON body"
+    Assert-True (-not $agyRuleContent.Contains($cjkRule)) "Antigravity managed_include must not duplicate ETHOS body"
 
     $cursorHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cursorPath).Hash
     $codexHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash
@@ -271,8 +275,8 @@ try {
     Assert-True ((Get-Item -LiteralPath $codexPath).LastWriteTimeUtc -eq $codexTime) "second Sync must not rewrite Codex file"
     Assert-True ((Get-Item -LiteralPath $agyRulePath).LastWriteTimeUtc -eq $agyTime) "second Sync must not rewrite Antigravity file"
 
-    $begin = "<!-- BEGIN claude_skills:global-common -->"
-    $end = "<!-- END claude_skills:global-common -->"
+    $begin = "<!-- BEGIN claude_skills:global-ethos -->"
+    $end = "<!-- END claude_skills:global-ethos -->"
     $blockStart = $codexContent.IndexOf($begin, [System.StringComparison]::Ordinal)
     $blockEnd = $codexContent.IndexOf($end, [System.StringComparison]::Ordinal) + $end.Length
     $block = $codexContent.Substring($blockStart, $blockEnd - $blockStart)
@@ -280,7 +284,7 @@ try {
     $suffix = "`r`n`r`nlocal suffix with trailing spaces  "
     Write-Utf8 $codexPath ($prefix + $block.Replace("`n", "`r`n") + $suffix)
     Write-Utf8 $agyRulePath ($prefix + "$begin`r`nstale include`r`n$end" + $suffix)
-    Write-Utf8 $commonPath "# Common v2`n`n$newCjkRule`n"
+    Write-Utf8 $ethosPath "# Ethos v2`n`n$newCjkRule`n"
 
     $result = Invoke-SyncRules -Command Doctor
     Assert-True ($result.ExitCode -eq 1) "Doctor should detect stale generated rules"
@@ -290,10 +294,92 @@ try {
     $updatedAgy = [System.IO.File]::ReadAllText($agyRulePath)
     Assert-True ($updatedCodex.StartsWith($prefix)) "Codex prefix outside managed block must be preserved"
     Assert-True ($updatedCodex.EndsWith($suffix)) "Codex suffix outside managed block must be preserved"
-    Assert-True ($updatedCodex.Contains($newCjkRule)) "Codex managed body must update from COMMON"
+    Assert-True ($updatedCodex.Contains($newCjkRule)) "Codex managed body must update from ETHOS"
     Assert-True ($updatedAgy.StartsWith($prefix)) "Antigravity prefix outside managed_include block must be preserved"
     Assert-True ($updatedAgy.EndsWith($suffix)) "Antigravity suffix outside managed_include block must be preserved"
     Assert-True ($updatedAgy.Contains($agyIncludeLine)) "Antigravity managed_include block must restore include_line"
+
+    # -------------------------------------------------------------------------
+    # Legacy upgrade: global-common -> global-ethos in-place replacement (Codex & Antigravity)
+    # and safe cleanup of legacy managed Cursor file (claude-skills-common.mdc)
+    # -------------------------------------------------------------------------
+    $legacyBegin = "<!-- BEGIN claude_skills:global-common -->"
+    $legacyEnd = "<!-- END claude_skills:global-common -->"
+    if (Test-Path -LiteralPath $cursorPath) { Remove-Item -LiteralPath $cursorPath -Force }
+    Write-Utf8 $legacyCursorPath "---`ndescription: Global rules generated from claude_skills/global/COMMON.md`nalwaysApply: true`n---`n$legacyBegin`n# Old Common`n$legacyEnd`n"
+    Write-Utf8 $codexPath ($prefix + "$legacyBegin`r`n# Old Common`r`n$legacyEnd" + $suffix)
+    Write-Utf8 $agyRulePath ($prefix + "$legacyBegin`r`n@[Global Common Rules](~/.claude/skills/global/COMMON.md)`r`n$legacyEnd" + $suffix)
+
+    $result = Invoke-SyncRules -Command Doctor
+    Assert-True ($result.ExitCode -eq 1) "Doctor should fail while legacy global-common blocks and legacy Cursor file remain"
+
+    $legacyCodexHashBeforeDry = (Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash
+    $legacyAgyHashBeforeDry = (Get-FileHash -Algorithm SHA256 -LiteralPath $agyRulePath).Hash
+    $result = Invoke-SyncRules -Command Sync -DryRun
+    Assert-True ($result.ExitCode -eq 0) "DryRun legacy upgrade should succeed: $($result.Output)"
+    Assert-True (Test-Path -LiteralPath $legacyCursorPath -PathType Leaf) "DryRun must not remove legacy managed Cursor rule"
+    Assert-True (-not (Test-Path -LiteralPath $cursorPath)) "DryRun must not create new Cursor rule"
+    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash -eq $legacyCodexHashBeforeDry) "DryRun must not modify Codex legacy block"
+    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $agyRulePath).Hash -eq $legacyAgyHashBeforeDry) "DryRun must not modify Antigravity legacy block"
+
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 0) "Sync should smoothly upgrade global-common -> global-ethos: $($result.Output)"
+    Assert-True (Test-Path -LiteralPath $cursorPath -PathType Leaf) "new claude-skills-ethos.mdc must be created"
+    Assert-True (-not (Test-Path -LiteralPath $legacyCursorPath)) "legacy managed claude-skills-common.mdc must be removed"
+    $upgradedCodex = [System.IO.File]::ReadAllText($codexPath)
+    $upgradedAgy = [System.IO.File]::ReadAllText($agyRulePath)
+    Assert-True ($upgradedCodex.StartsWith($prefix) -and $upgradedCodex.EndsWith($suffix)) "legacy Codex upgrade must preserve local prefix and suffix"
+    Assert-True ($upgradedCodex.Contains($begin) -and $upgradedCodex.Contains($end) -and $upgradedCodex.Contains($newCjkRule)) "legacy Codex upgrade must contain single global-ethos block with new body"
+    Assert-True (-not $upgradedCodex.Contains($legacyBegin) -and -not $upgradedCodex.Contains($legacyEnd)) "legacy Codex upgrade must not leave global-common markers behind"
+    Assert-True ($upgradedAgy.StartsWith($prefix) -and $upgradedAgy.EndsWith($suffix)) "legacy Antigravity upgrade must preserve local prefix and suffix"
+    Assert-True ($upgradedAgy.Contains($begin) -and $upgradedAgy.Contains($end) -and $upgradedAgy.Contains($agyIncludeLine)) "legacy Antigravity upgrade must contain single global-ethos include block"
+    Assert-True (-not $upgradedAgy.Contains($legacyBegin) -and -not $upgradedAgy.Contains($legacyEnd)) "legacy Antigravity upgrade must not leave global-common markers behind"
+
+    $result = Invoke-SyncRules -Command Doctor
+    Assert-True ($result.ExitCode -eq 0) "Doctor must pass after global-common -> global-ethos upgrade: $($result.Output)"
+
+    # Lingering legacy managed Cursor file even when new file is current -> Doctor flags, Sync removes
+    Write-Utf8 $legacyCursorPath "---`nalwaysApply: true`n---`n$legacyBegin`nold`n$legacyEnd`n"
+    $result = Invoke-SyncRules -Command Doctor
+    Assert-True ($result.ExitCode -eq 1) "Doctor must flag lingering legacy managed Cursor rule"
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 0) "Sync must clean lingering legacy managed Cursor rule: $($result.Output)"
+    Assert-True (-not (Test-Path -LiteralPath $legacyCursorPath)) "lingering legacy managed Cursor rule must be deleted by Sync"
+
+    # Unmanaged file at legacy Cursor path must NEVER be deleted
+    Write-Utf8 $legacyCursorPath "unmanaged user cursor rule without markers`n"
+    $unmanagedLegacyHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $legacyCursorPath).Hash
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 0) "Sync must succeed while leaving unmanaged file at legacy Cursor path untouched: $($result.Output)"
+    Assert-True ((Test-Path -LiteralPath $legacyCursorPath -PathType Leaf) -and
+        ((Get-FileHash -Algorithm SHA256 -LiteralPath $legacyCursorPath).Hash -eq $unmanagedLegacyHash)) "unmanaged file at legacy Cursor path must NEVER be deleted"
+    $result = Invoke-SyncRules -Command Doctor
+    Assert-True ($result.ExitCode -eq 0) "Doctor must not treat unmanaged file at legacy Cursor path as a managed residue: $($result.Output)"
+
+    # Malformed legacy Cursor file must report CONFLICT and never be deleted
+    Write-Utf8 $legacyCursorPath "$legacyBegin`nmissing end marker`n"
+    $malformedLegacyCursorHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $legacyCursorPath).Hash
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 1) "malformed legacy Cursor file must fail-closed with CONFLICT"
+    Assert-True ((Test-Path -LiteralPath $legacyCursorPath -PathType Leaf) -and
+        ((Get-FileHash -Algorithm SHA256 -LiteralPath $legacyCursorPath).Hash -eq $malformedLegacyCursorHash)) "malformed legacy Cursor file must not be deleted"
+    Remove-Item -LiteralPath $legacyCursorPath -Force
+
+    # Malformed legacy markers in Codex must fail-closed without overwriting
+    Write-Utf8 $codexPath "$legacyBegin`nmissing end`n"
+    $malformedLegacyCodexHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 1) "malformed legacy markers in Codex must fail-closed"
+    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash -eq $malformedLegacyCodexHash) "malformed legacy Codex file must not be overwritten"
+
+    # Dual current + legacy markers in Codex must fail-closed without overwriting
+    Write-Utf8 $codexPath "$legacyBegin`nold`n$legacyEnd`n`n$begin`nnew`n$end`n"
+    $dualCodexHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 1) "dual current + legacy markers in Codex must fail-closed"
+    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash -eq $dualCodexHash) "dual-marker Codex file must not be overwritten"
+    # Restore clean Codex file for subsequent tests
+    Write-Utf8 $codexPath ($upgradedCodex)
 
     # Antigravity skills.json manifest tests (isolated Scope=Skills)
     $result = Invoke-SyncRules -Command Sync -Scope Skills -DryRun

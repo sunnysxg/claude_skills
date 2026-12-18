@@ -179,12 +179,13 @@ try {
     $linkPath = Join-Path $tempRoot "claude\skills"
     $clientsRoot = Join-Path $tempRoot "clients"
     $cursorSkillsDir = Join-Path $clientsRoot "cursor\skills"
-    $cursorRulePath = Join-Path $clientsRoot "cursor\rules\claude-skills-common.mdc"
+    $cursorRulePath = Join-Path $clientsRoot "cursor\rules\claude-skills-ethos.mdc"
+    $legacyCursorRulePath = Join-Path $clientsRoot "cursor\rules\claude-skills-common.mdc"
     $codexSkillsDir = Join-Path $clientsRoot "codex\skills"
     $codexRulePath = Join-Path $clientsRoot "codex\AGENTS.md"
     $agyRulePath = Join-Path $clientsRoot "antigravity\AGENTS.md"
     $agySkillsJsonPath = Join-Path $clientsRoot "antigravity\config\skills.json"
-    $agyIncludeLine = "@[Global Common Rules]($($linkPath.Replace('\', '/'))/global/COMMON.md)"
+    $agyIncludeLine = "@[Global Ethos]($($linkPath.Replace('\', '/'))/global/ETHOS.md)"
 
     $cjkRuleA = "- " + [char]0x7248 + [char]0x672C + "A" + [char]0x89C4 + [char]0x5219
     $cjkRuleB = "- " + [char]0x7248 + [char]0x672C + "B" + [char]0x65B0 + [char]0x89C4 + [char]0x5219
@@ -235,13 +236,15 @@ try {
             }
             managed_rules = @(
                 [ordered]@{
-                    name = "global-common"
-                    source = "global/COMMON.md"
+                    name = "global-ethos"
+                    legacy_names = @("global-common")
+                    source = "global/ETHOS.md"
                     platforms = @("windows", "linux")
                     targets = @(
                         [ordered]@{
                             client = "cursor"
                             path = $cursorRulePath
+                            legacy_paths = @($legacyCursorRulePath)
                             mode = "cursor_mdc"
                         },
                         [ordered]@{
@@ -269,7 +272,7 @@ try {
     Invoke-Git $tempRepo @("config", "user.name", "Test Runner") | Out-Null
 
     Write-Utf8 (Join-Path $tempRepo ".gitignore") "sync.local.json`n"
-    Write-Utf8 (Join-Path $tempRepo "global\COMMON.md") "# Common A`n`n$cjkRuleA`n"
+    Write-Utf8 (Join-Path $tempRepo "global\ETHOS.md") "# Ethos A`n`n$cjkRuleA`n"
     Write-Utf8 (Join-Path $tempRepo "demo-skill\SKILL.md") "---`nname: demo-skill`ndescription: demo A`n---`nbody A`n"
     Write-Utf8 (Join-Path $tempRepo "optional-skill\SKILL.md") "---`nname: optional-skill`ndescription: optional A`n---`nopt A`n"
     Write-IsolatedManifest -SkillNames @("demo-skill", "optional-skill")
@@ -350,6 +353,10 @@ try {
         )
     }
     Write-Utf8 $agySkillsJsonPath (($initialSkillsJson | ConvertTo-Json -Depth 6) + "`n")
+    # Seed legacy global-common rule artifacts to verify deploy_skills upgrades them in-place with zero residue.
+    Write-Utf8 $legacyCursorRulePath "---`nalwaysApply: true`n---`n<!-- BEGIN claude_skills:global-common -->`nold common`n<!-- END claude_skills:global-common -->`n"
+    Write-Utf8 $codexRulePath "local codex header`n`n<!-- BEGIN claude_skills:global-common -->`nold common`n<!-- END claude_skills:global-common -->`n"
+    Write-Utf8 $agyRulePath "local agy header`n`n<!-- BEGIN claude_skills:global-common -->`n@[Global Common Rules](~/.claude/skills/global/COMMON.md)`n<!-- END claude_skills:global-common -->`n"
 
     $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
         "-RuntimeRoot", $runtimeRoot,
@@ -374,10 +381,10 @@ try {
     Assert-True (Test-SamePath ([string]$metaA.sourceRepo) $tempRepo) "meta sourceRepo must match tempRepo"
     Assert-True ([bool]$metaA.deployedAt) "meta deployedAt must be set"
 
-    $commonAAttr = [System.IO.File]::GetAttributes((Join-Path $releaseA "global\COMMON.md"))
+    $ethosAAttr = [System.IO.File]::GetAttributes((Join-Path $releaseA "global\ETHOS.md"))
     $skillAAttr = [System.IO.File]::GetAttributes((Join-Path $releaseA "demo-skill\SKILL.md"))
     $metaAAttr = [System.IO.File]::GetAttributes($metaAPath)
-    Assert-True ([bool]($commonAAttr -band [System.IO.FileAttributes]::ReadOnly)) "COMMON.md in snapshot must be ReadOnly"
+    Assert-True ([bool]($ethosAAttr -band [System.IO.FileAttributes]::ReadOnly)) "ETHOS.md in snapshot must be ReadOnly"
     Assert-True ([bool]($skillAAttr -band [System.IO.FileAttributes]::ReadOnly)) "SKILL.md in snapshot must be ReadOnly"
     Assert-True ([bool]($metaAAttr -band [System.IO.FileAttributes]::ReadOnly)) ".deploy-meta.json in snapshot must be ReadOnly"
 
@@ -387,9 +394,12 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $cursorSkillsDir "optional-skill"))) "external sync.local.json override must disable optional-skill for Cursor"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $codexSkillsDir "optional-skill"))) "external sync.local.json override must disable optional-skill for Codex"
 
-    Assert-True (([System.IO.File]::ReadAllText($cursorRulePath)).Contains($cjkRuleA)) "Cursor rule must reflect commit A COMMON.md"
-    Assert-True (([System.IO.File]::ReadAllText($codexRulePath)).Contains($cjkRuleA)) "Codex rule must reflect commit A COMMON.md"
-    Assert-True (([System.IO.File]::ReadAllText($agyRulePath)).Contains($agyIncludeLine)) "Antigravity rule must contain managed_include line"
+    Assert-True (-not (Test-Path -LiteralPath $legacyCursorRulePath)) "deploy_skills must clean legacy managed claude-skills-common.mdc"
+    $codexTextA = [System.IO.File]::ReadAllText($codexRulePath)
+    $agyTextA = [System.IO.File]::ReadAllText($agyRulePath)
+    Assert-True (([System.IO.File]::ReadAllText($cursorRulePath)).Contains($cjkRuleA)) "Cursor rule must reflect commit A ETHOS.md"
+    Assert-True ($codexTextA.Contains($cjkRuleA) -and $codexTextA.Contains("local codex header") -and (-not $codexTextA.Contains("global-common"))) "Codex rule must upgrade global-common -> global-ethos in-place preserving local header"
+    Assert-True ($agyTextA.Contains($agyIncludeLine) -and $agyTextA.Contains("local agy header") -and (-not $agyTextA.Contains("global-common"))) "Antigravity rule must upgrade global-common -> global-ethos in-place preserving local header"
 
     $skillsJsonA = [System.IO.File]::ReadAllText($agySkillsJsonPath) | ConvertFrom-Json
     Assert-True (@($skillsJsonA.inherits).Count -eq 1) "skills.json must preserve top-level inherits"
@@ -426,7 +436,7 @@ try {
     # Case 6: Deploy commit B (-TargetHead takes precedence over env), verify
     #         in-place release A -> B replacement in skills.json and all clients
     # -------------------------------------------------------------------------
-    Write-Utf8 (Join-Path $tempRepo "global\COMMON.md") "# Common B`n`n$cjkRuleB`n"
+    Write-Utf8 (Join-Path $tempRepo "global\ETHOS.md") "# Ethos B`n`n$cjkRuleB`n"
     Write-Utf8 (Join-Path $tempRepo "second-skill\SKILL.md") "---`nname: second-skill`ndescription: second B`n---`nbody B`n"
     Write-IsolatedManifest -SkillNames @("demo-skill", "optional-skill", "second-skill")
     Invoke-Git $tempRepo @("add", ".") | Out-Null
@@ -562,14 +572,14 @@ try {
     # -------------------------------------------------------------------------
     # Case 9: KeepReleases pruning, active release protection, locked file warning
     # -------------------------------------------------------------------------
-    Write-Utf8 (Join-Path $tempRepo "global\COMMON.md") "# Common C`n`n- Rule C`n"
+    Write-Utf8 (Join-Path $tempRepo "global\ETHOS.md") "# Ethos C`n`n- Rule C`n"
     Invoke-Git $tempRepo @("add", ".") | Out-Null
     Invoke-Git $tempRepo @("commit", "-m", "commit C") | Out-Null
     $shaC = Invoke-Git $tempRepo @("rev-parse", "HEAD")
     $shortC = $shaC.Substring(0, 12)
     $releaseC = Join-Path $runtimeRoot "releases\$shortC"
 
-    Write-Utf8 (Join-Path $tempRepo "global\COMMON.md") "# Common D`n`n- Rule D`n"
+    Write-Utf8 (Join-Path $tempRepo "global\ETHOS.md") "# Ethos D`n`n- Rule D`n"
     Invoke-Git $tempRepo @("add", ".") | Out-Null
     Invoke-Git $tempRepo @("commit", "-m", "commit D") | Out-Null
     $shaD = Invoke-Git $tempRepo @("rev-parse", "HEAD")
@@ -613,14 +623,14 @@ try {
     Assert-True (Test-SamePath (Get-LinkTarget $linkPath) $releaseC) "LinkPath must point to active release C"
 
     # Locked file in oldest release C: deploying new commit E with KeepReleases=1 must warn, NOT fail.
-    Write-Utf8 (Join-Path $tempRepo "global\COMMON.md") "# Common E`n`n- Rule E`n"
+    Write-Utf8 (Join-Path $tempRepo "global\ETHOS.md") "# Ethos E`n`n- Rule E`n"
     Invoke-Git $tempRepo @("add", ".") | Out-Null
     Invoke-Git $tempRepo @("commit", "-m", "commit E") | Out-Null
     $shaE = Invoke-Git $tempRepo @("rev-parse", "HEAD")
     $shortE = $shaE.Substring(0, 12)
     $releaseE = Join-Path $runtimeRoot "releases\$shortE"
 
-    $lockedFile = Join-Path $releaseC "global\COMMON.md"
+    $lockedFile = Join-Path $releaseC "global\ETHOS.md"
     $lockStream = [System.IO.File]::Open($lockedFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
     $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
         "-TargetHead", $shaE,
@@ -651,7 +661,7 @@ try {
     # -------------------------------------------------------------------------
     # Case 10: -SkipSync switches snapshot and LinkPath without touching clients
     # -------------------------------------------------------------------------
-    Write-Utf8 (Join-Path $tempRepo "global\COMMON.md") "# Common F`n`n- Rule F`n"
+    Write-Utf8 (Join-Path $tempRepo "global\ETHOS.md") "# Ethos F`n`n- Rule F`n"
     Invoke-Git $tempRepo @("add", ".") | Out-Null
     Invoke-Git $tempRepo @("commit", "-m", "commit F") | Out-Null
     $shaF = Invoke-Git $tempRepo @("rev-parse", "HEAD")

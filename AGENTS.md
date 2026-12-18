@@ -6,12 +6,17 @@
   alias 必须声明 `canonical`。不要恢复根目录 Git symlink，也不要通过扫描所有目录自动安装
   未声明内容。Codex 用户 skill 只允许安装到 `~/.agents/skills`；`~/.codex/skills/.system`
   是 Codex 自带内容，不得声明为客户端目标或由同步器接管。
-- 跨客户端全局正文只维护 `global/COMMON.md`。`managed_rules` 只生成声明的 Cursor 用户规则
-  文件、Codex `~/.codex/AGENTS.md` 标记区块和 Antigravity `~/.gemini/AGENTS.md` 的单行内联
-  标记区块；不得覆盖块外机器私有内容，也不得接管整个 `~/.cursor/rules`。畸形/重复标记和
-  未受管的同名 Cursor 文件必须报冲突。Antigravity skill 通过 `~/.gemini/config/skills.json`
-  中的本仓 `include_only` 条目管理（保留同文件内其他条目与 `~/.gemini/config/skills/` 下
-  的真实目录），JSON 畸形或重复本仓条目必须报冲突且不覆盖。
+- 跨客户端全局正文只维护 `global/ETHOS.md`（由 `scripts/compile_ethos.py` 从 Obsidian 主库母本
+  `1-Zettelkasten/2201-4 Ethos.md` 确定性编译生成，保留 `[[编号]]` 极短索引并内置 CRLF +
+  Antigravity 标记块 `< 24,000` UTF-8 字节门禁与 `--check` 校验）。`managed_rules` 只生成声明的
+  Cursor 用户规则文件（`~/.cursor/rules/claude-skills-ethos.mdc`）、Codex `~/.codex/AGENTS.md`
+  标记区块和 Antigravity `~/.gemini/AGENTS.md` 的单行内联标记区块（`global-ethos`）；同步器在
+  遇到 `legacy_names`（如 `global-common`）的单段合法旧区块时原地升级替换，遇到 `legacy_paths`
+  且含受管标记的旧 Cursor 文件时安全清理（未受管同名文件绝不误删），不得覆盖块外机器私有内容，
+  也不得接管整个 `~/.cursor/rules`。畸形/重复标记、新旧标记并存和未受管的同名目标 Cursor 文件
+  必须报冲突。Antigravity skill 通过 `~/.gemini/config/skills.json` 中的本仓 `include_only`
+  条目管理（保留同文件内其他条目与 `~/.gemini/config/skills/` 下的真实目录），JSON 畸形或重复
+  本仓条目必须报冲突且不覆盖。
 - Windows 同步器必须保持 `-DryRun`、`Doctor`、幂等、错误链接显式修复，以及普通文件/
   真实目录绝不覆盖；规则同步还必须保持 `Scope=Skills/Rules/All`、原子写入和块外内容
   保留。未显式传 `-LocalConfigPath` 时按 `<RuntimeRoot>/sync.local.json`（运行于或经联接

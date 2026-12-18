@@ -377,7 +377,7 @@ brain 目录修改时间选最近会话」「用执行归档的时间补缺」�
 
 ## 2026-12-17 全局 COMMON.md 重写为合伙人宪章 Ethos 并以主库 2201-4 为母本
 
-状态：现行
+状态：部分现行；其中「沿用 `global/COMMON.md` 命名与手工剥离全部双链」已被〈2026-12-18 全局宪章更名为 global/ETHOS.md 并用确定性编译脚本保留 [[编号]] 索引〉取代；「单文件承载自包含 Ethos 正文加末尾跨端机械约定、以 Obsidian 主库 `1-Zettelkasten/2201-4 Ethos.md` 为人类编辑母本」仍现行。
 
 在「结合 gstack 工作哲学与过去数月看板实战经验重写跨客户端常驻规则，同时一次收口常驻规则瘦身与 AI 执行成本函数改写」的场景下，面对「既要让所有本地与远端会话启动即对齐合伙人价值函数、不破坏四端既有同步链路，又要方便人类在 Obsidian 主库持续打磨且压住常驻行数预算」的顾虑，选「仍用单文件 `global/COMMON.md` 承载剥离双链后的自包含 `Ethos` 正文加末尾极简跨端机械约定，并以 Obsidian 主库 `1-Zettelkasten/2201-4 Ethos.md` 为人类编辑母本」，否「拆成 `ETHOS.md` + `COMMON.md` 双文件并改造四端同步器」「做成只挂双链指针的目录式 hub 卡」「保留旧版装机说明框定、决策包仪式、Claude 专属回退长文与强制先读 `git-workflow` 条款」，以达「四端加载链路与只读快照部署零改动平滑切换、每个新会话零跳转读懂完整价值函数与边界、总行数压在常驻预算内」，接受「主库母本与仓内投影形成显式双点同步（母本保留双链而不放跨端机械约定，修订后同步剥离双链更新 `global/COMMON.md`）」。
 
@@ -387,3 +387,17 @@ brain 目录修改时间选最近会话」「用执行归档的时间补缺」�
 - 保留旧版装机框定、决策包、Claude 专属回退长文与强制读 `git-workflow` 条款：旧版按「新机器装机手册」框定冲淡了合伙人定位；固定格式的「决策包」在实践中低效且已被「摊开每个选项获得了什么、放弃了什么」取代；Claude 项目级 `CLAUDE.md` 回退细节已下沉至 `neat-freak/references/agent-paths.md`，Git 写操作已由 `git-workflow` 的 skill description 按需触发，留在常驻层只会挤占每轮上下文预算。
 
 出处：CLAUDESKILLS-84（评论 18、19 Sarah 拍板第六稿首发上线版，实施子卡 CLAUDESKILLS-89 与 OBSIDIANPLAY-271）；合炉收口 CLAUDESKILLS-82（常驻规则瘦身清理）与 OBSIDIANPLAY-242（AI 执行成本塌缩与工期预期改写）。
+
+## 2026-12-18 全局宪章更名为 global/ETHOS.md 并用确定性编译脚本保留 [[编号]] 索引
+
+状态：现行
+
+在「Ethos 迭代至第八稿并实测 Antigravity 单文件内联 24,000 字节硬上限会截断末尾两行、手工从 Obsidian 主库复制剥离双链易漂移且丢失出处线索」的场景下，面对「是否继续沿用历史文件名 `global/COMMON.md` 与人工同步，以及如何把主库双链浓缩进 24,000 字节内且做到四端无残留平滑切换」的顾虑，选「按 `All in` 将唯一仓内文件更名为 `global/ETHOS.md`（同步器通过 `legacy_names`/`legacy_paths` 原地升级 `global-common` 区块并安全清理旧受管 `claude-skills-common.mdc`），新增确定性脚本 `scripts/compile_ethos.py` 从主库母本提取正文、将行内代码外双链浓缩为极短 `[[编号]]` 索引、拼接去厂商点名的 5 条机械约定并硬拦 `< 24,000` UTF-8 字节门禁，同时把 `CLAUDE.md` 两行指针模板下沉至 `neat-freak/references/agent-paths.md`」，否「继续保留 `global/COMMON.md` 名字凑合」「手写 `[库:...]` 自定义前缀或彻底删光出处编号」「双文件名并存长期兼容」「仅靠文字提醒人工控制字数与剥离双链」，以达「文件名自解释、主库到仓内一条命令确定性编译与 `--check` 验真、Antigravity 展开后 23,171 字节四端零截断、旧机器一次 `Sync` 无残留平滑升级」，接受「依赖本仓路径的极少数外部脚本需跟进改读 `global/ETHOS.md`（Aster 远端 Claude 已在 TODOHUB-1086 预先兼容）」。
+
+否决理由：
+- 继续保留 `global/COMMON.md`：用户只有 Sarah 一人，按 Ethos `All in` 原则不需要为旧命名背负长期心智包袱；一次性改名加同步器 `legacy_names`/`legacy_paths` 原地升级只需一轮工程即可零残留切完。
+- 彻底删光双链或加 `[库:...]` 前缀：完全删光会切断「等我说要结合库里想法聊时再去查」的出处锚点；加 `[库:...]` 前缀徒增字节且与 Obsidian/用户日常习惯的 `[[编号]]` 写法割裂。
+- 长期保留 `COMMON.md` + `ETHOS.md` 双文件兼容：双文件会制造第二份真相与加载歧义，违反 `All in` 与 `Less is More`。
+- 人工复制控制 24,000 字节：纯靠自律终会再次超限被静默截断（第六稿已实撞 `<truncated 640 bytes>`），挂进 `compile_ethos.py` 确定性脚本与 `--check` 门禁才能永久兜住。
+
+出处：CLAUDESKILLS-84（第八稿拍板）、CLAUDESKILLS-91（实施与全链路升级）；前置远端兼容 TODOHUB-1086。

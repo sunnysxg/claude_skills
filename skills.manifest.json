@@ -28,13 +28,15 @@
   },
   "managed_rules": [
     {
-      "name": "global-common",
-      "source": "global/COMMON.md",
+      "name": "global-ethos",
+      "legacy_names": ["global-common"],
+      "source": "global/ETHOS.md",
       "platforms": ["windows", "linux"],
       "targets": [
         {
           "client": "cursor",
-          "path": "~/.cursor/rules/claude-skills-common.mdc",
+          "path": "~/.cursor/rules/claude-skills-ethos.mdc",
+          "legacy_paths": ["~/.cursor/rules/claude-skills-common.mdc"],
           "mode": "cursor_mdc"
         },
         {
@@ -47,7 +49,7 @@
           "client": "antigravity",
           "path": "~/.gemini/AGENTS.md",
           "mode": "managed_include",
-          "include_line": "@[Global Common Rules](~/.claude/skills/global/COMMON.md)"
+          "include_line": "@[Global Ethos](~/.claude/skills/global/ETHOS.md)"
         }
       ]
     }

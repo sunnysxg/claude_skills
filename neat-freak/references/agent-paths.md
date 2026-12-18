@@ -79,7 +79,7 @@ Codex 默认只查 `AGENTS.md` / `AGENTS.override.md`；只有本机 `config.tom
 
 | 用途 | 路径 |
 |---|---|
-| 全局指令（App / CLI / IDE 共通） | `~/.gemini/AGENTS.md`（同步器以 `managed_include` 维护单行 `@[Global Common Rules](~/.claude/skills/global/COMMON.md)`，块外保留本机事实） |
+| 全局指令（App / CLI / IDE 共通） | `~/.gemini/AGENTS.md`（同步器以 `managed_include` 维护单行 `@[Global Ethos](~/.claude/skills/global/ETHOS.md)`，块外保留本机事实） |
 | 项目级指令 | 项目根及祖先目录至 `.git` 根的 `AGENTS.md` / `GEMINI.md`、`.agents/rules/*.md` |
 | 全局 Skills 目录与清单 | `~/.gemini/config/skills/<name>/SKILL.md` 与 `~/.gemini/config/skills.json`（同步器通过 `skills.json` 的 `include_only` 条目指向 `~/.claude/skills`，不建 Windows junction） |
 | 项目级 Skills | `.agents/skills/<name>/SKILL.md` |
@@ -130,8 +130,14 @@ OpenCode 读取 Claude Code 和 Codex 的兼容目录，所以同一个 skill �
 
 ## 跨平台共存策略
 
-项目规则正文一律写进 `AGENTS.md`；同目录 `CLAUDE.md` 只保留已加载的全局规则「项目规则文件」
-规定的导入与守卫两行（维护源是 claude_skills 仓库的 `global/COMMON.md`）。
+项目规则正文一律写进 `AGENTS.md`；不原生加载 `AGENTS.md` 的客户端只留转发指针，不另写规则正文
+（总纲见 `global/ETHOS.md#机械约定`）。同目录 `CLAUDE.md` 只保留以下导入与守卫两行：
+
+```text
+@AGENTS.md
+本文件只做指针。项目规则正文一律写进 AGENTS.md，不要往这里追加任何内容。
+```
+
 新建、收口、记项目偏好与 `/init` 后整理都写同一正文；不追加 Claude 专属规则，不反向指回
 `CLAUDE.md`。Windows 使用普通文件和相对导入，不用文件 symlink；docs/ 和 README 也不分客户端。
 

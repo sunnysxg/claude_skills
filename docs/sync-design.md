@@ -59,8 +59,8 @@ alias 只用于仍有真实调用方的短期迁移，迁移完成后从 manifes
 2026-07-27 退役，canonical 名称只有 `mmd-explain`。同步器没有 prune，因此曾安装过旧
 alias 的机器需各自确认并删除旧链接；不能删除 canonical 源目录。
 
-`managed_rules` 与 skill 清单并列，声明由 `global/COMMON.md` 生成的客户端规则投影。规则
-投影不是 skill，也不是客户端根目录链接；它有独立的 DryRun、Doctor、冲突保护和统计。
+`managed_rules` 与 skill 清单并列，声明由 `global/ETHOS.md` 生成的客户端规则投影。规则
+投影不是 skill，也不是客户端根目录链接；它有独立的 DryRun、Doctor、冲突保护、历史命名平滑升级和统计。
 
 链接建立成功不等于客户端一定能加载。`git-workflow` 已改为标准 Agent Skill，并安装到
 Cursor 与 Codex；它在 Git 写操作前触发，项目规范以项目指令文件里的 Git 规则为准。
@@ -81,7 +81,7 @@ todo_hub 的派发和投递指令更新，技能正文提供[建卡入口](../ta
 完整判据见 todo_hub `docs/agent/saga.md`「家族」，[回执参考](../taskboard/references/fork-cli.md#子卡交付-ack)
 说明怎么提交。[回复格式](../taskboard/SKILL.md#回复格式)
 逐字镜像发布版 `REPLY_FORMAT_RULE`，供自行发起的会话使用。跨项目的汇报、评论和解释遵循
-[全局合伙人宪章](../global/COMMON.md#5-注意力杠杆--结论先行)。
+[全局合伙人宪章](../global/ETHOS.md#5-结论先行--让做好的事从我视线里消失)。
 
 ## 3. Windows 使用方法
 
@@ -207,10 +207,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
 - 指向错误位置的 junction 默认报冲突；只有显式 `-RepairLinks` 才替换链接本身。
 - 不自动删除 manifest 之外的目录，也没有 prune 行为。
 - 默认 `Scope=All`；`-Scope Skills` 只管理 skill 链接，`-Scope Rules` 只管理全局规则。
-- Cursor 规则只写专用的 `~/.cursor/rules/claude-skills-common.mdc`；若同名文件存在但没有
-  管理标记，报冲突且不覆盖。
-- Codex 只替换 `~/.codex/AGENTS.md` 的管理区块，区块前后本机内容原样保留；缺失标记时
-  追加，单侧/重复/逆序标记时报冲突。
+- Cursor 规则只写专用的 `~/.cursor/rules/claude-skills-ethos.mdc`；若同名目标文件存在但没有
+  管理标记，报冲突且不覆盖。声明 `legacy_paths`（如 `~/.cursor/rules/claude-skills-common.mdc`）
+  时，仅当旧文件确含 `legacy_names` 的单段合法受管标记才在正式 `Sync` 时安全清理（未受管同名文件
+  绝不误删；畸形旧标记报冲突）。
+- Codex 与 Antigravity 只替换对应 `AGENTS.md` 的 `claude_skills:global-ethos` 管理区块，区块前后
+  本机内容原样保留；遇到 `legacy_names`（如 `claude_skills:global-common`）的单段合法旧区块时原地
+  平滑升级为新标记区块（不产生双区块重复加载）；缺失标记时追加，单侧/重复/逆序标记或新旧标记并存时
+  报冲突。
 - 脚本只写选中客户端的 skill 根，不读取或复制认证、密钥、整份 Codex 配置、Computer Use
   allowlist、Clash 配置或 session 归档。
 
@@ -262,48 +266,54 @@ Linux 自动探测显式 renderer、conda、PATH 和 fontconfig。只有自动�
 平台 reference 必须由公共 `SKILL.md` 直接链接，避免深层引用；agent 不读取或执行另一个
 平台的安装步骤。未支持的平台只输出 `.mmd`，不得暗示 renderer 已验证。
 
-## 6. COMMON 与全局指令
+## 6. ETHOS 与全局指令
 
 项目级与本节的用户级分开维护：项目正文只放 `AGENTS.md`，`CLAUDE.md` 是普通文件，只有
-导入与守卫两行；模板以 [COMMON](../global/COMMON.md#项目规则文件) 为准。
-不双写、不用文件软链替代指针，也不把项目规则转进用户级文件。Claude 的加载模式与版本差异
-见 [agent-paths.md](../neat-freak/references/agent-paths.md#跨平台共存策略)。这项约定不改变 manifest、
-同步器或下面的用户级链；全局 COMMON 更新仍通过 `Scope=Rules` 分发。
+导入与守卫两行；总纲见 [ETHOS 的机械约定](../global/ETHOS.md#机械约定)，两行模板及
+Claude 的加载模式与版本差异见 [agent-paths.md](../neat-freak/references/agent-paths.md#跨平台共存策略)。
+不双写、不用文件软链替代指针，也不把项目规则转进用户级文件。这项约定不改变 manifest、
+同步器或下面的用户级链；全局 `ETHOS.md` 更新仍通过 `Scope=Rules` 分发。
 
-`global/COMMON.md` 是跨客户端规则的唯一维护源。客户端入口只做加载适配，不再各维护一份
-正文：
+`global/ETHOS.md` 是跨客户端规则的唯一仓内事实源，由确定性脚本 `scripts/compile_ethos.py` 从
+Obsidian 主库母本 `1-Zettelkasten/2201-4 Ethos.md` 编译生成（提取 `# 内容` 至 `# 感想` 正文，
+将行内代码外的双链浓缩为极短 `[[编号]]` 索引，拼接 5 条厂商中立机械约定，并内置 CRLF +
+Antigravity 标记块 `< 24,000` UTF-8 字节门禁；`--check` 用于校验零漂移）。客户端入口只做加载适配，
+不再各维护一份正文：
 
 | 客户端 | 入口 | 投影方式 | 本机内容边界 |
 |---|---|---|---|
-| Claude Code | `~/.claude/CLAUDE.md` → `skills/global/CLAUDE.md` | `global/CLAUDE.md` 仅用 `@COMMON.md` 相对导入 | 用户级入口导入行之外可追加本机规则 |
-| Cursor 3.9.16+ | `~/.cursor/rules/claude-skills-common.mdc` | 同步器生成带 `alwaysApply: true` frontmatter 的用户文件规则 | 只接管这个专用文件，不碰同目录其他规则 |
-| Codex | `~/.codex/AGENTS.md` | 同步器更新 `claude_skills:global-common` 标记区块（`managed_block` 拷贝正文） | 区块前后内容原样保留 |
-| Antigravity | `~/.gemini/AGENTS.md` | 同步器更新 `claude_skills:global-common` 标记区块（`managed_include` 写入单行 `@[Global Common Rules](~/.claude/skills/global/COMMON.md)` 实时内联） | 区块前后内容原样保留 |
+| Claude Code | `~/.claude/CLAUDE.md` → `skills/global/CLAUDE.md` | `global/CLAUDE.md` 仅用 `@ETHOS.md` 相对导入 | 用户级入口导入行之外可追加本机规则 |
+| Cursor 3.9.16+ | `~/.cursor/rules/claude-skills-ethos.mdc` | 同步器生成带 `alwaysApply: true` frontmatter 的用户文件规则，并安全清理含旧受管标记的 `claude-skills-common.mdc` | 只接管专用受管文件，不碰同目录其他未受管规则 |
+| Codex | `~/.codex/AGENTS.md` | 同步器更新 `claude_skills:global-ethos` 标记区块（`managed_block` 拷贝正文；单段合法旧区块 `global-common` 原地升级） | 区块前后内容原样保留 |
+| Antigravity | `~/.gemini/AGENTS.md` | 同步器更新 `claude_skills:global-ethos` 标记区块（`managed_include` 写入单行 `@[Global Ethos](~/.claude/skills/global/ETHOS.md)` 实时内联；单段合法旧区块 `global-common` 原地升级） | 区块前后内容原样保留 |
 
 Cursor 官方稳定入口仍是 Settings → Rules → User Rules；当前 vmcc 的 3.9.16 已确认实现
-`~/.cursor/rules/*.mdc` 用户文件规则。同步器采用文件入口，便于从 COMMON 自动更新和
-Doctor 比对；旧 Cursor 或云端环境若不加载它，应在官方 User Rules 中放一条读取 COMMON
+`~/.cursor/rules/*.mdc` 用户文件规则。同步器采用文件入口，便于从 `ETHOS.md` 自动更新和
+Doctor 比对；旧 Cursor 或云端环境若不加载它，应在官方 User Rules 中放一条读取 `ETHOS.md`
 的短规则，不能同时再复制整份正文，避免重复注入。
 
 Codex 不解析 Claude 的 `@import`，所以不能让 `~/.codex/AGENTS.md` 只写
-`@skills/global/...`。同步器会把 COMMON 正文复制进管理区块；历史上唯一一行
+`@skills/global/...`。同步器会把 `ETHOS.md` 正文复制进管理区块；历史上唯一一行
 `@skills/global/AGENTS.md` 的旧占位会在精确匹配时迁移，若文件还有其他内容则不删除。
 
 OpenCode 在未配置自己的 `~/.config/opencode/AGENTS.md` 时会回退到 Claude 用户规则，但它
 不保证解析 Claude 的递归 `@import`；本机尚未安装 OpenCode，本切片不宣称已做运行时验收。
-若以后启用，应在 manifest 增加独立 target 或通过 OpenCode `instructions` 直接指向 COMMON。
+若以后启用，应在 manifest 增加独立 target 或通过 OpenCode `instructions` 直接指向 `ETHOS.md`。
 
 不要同步整份 `~/.codex/config.toml`。Codex 个人全局习惯放用户级 `AGENTS.md`，仓库规则放
 作用域最接近项目的 `AGENTS.md`；两层一并生效。
 
-Windows 的 managed-rule 隔离回归：
+Windows 的编译校验与 managed-rule 隔离回归：
 
 ```powershell
+python scripts/compile_ethos.py --check
+python -B -m unittest scripts/test_compile_ethos.py
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
 ```
 
-覆盖首次创建、DryRun、Doctor 漂移、幂等不改 mtime、块外内容保留、精确旧占位迁移和
-畸形/未受管文件冲突。Linux 同步器已实现对称状态机，但阶段 2 仍需在 Linux host 实机复验。
+覆盖首次创建、DryRun、Doctor 漂移、幂等不改 mtime、块外内容保留、精确旧占位迁移、
+`global-common -> global-ethos` 原地平滑升级与旧受管 Cursor 文件清理（含未受管同名文件保护），
+以及畸形/新旧并存/未受管文件冲突。Linux 同步器已实现对称状态机，但仍需在 Linux host 实机复验。
 
 ## 7. session-log 跨 host（后续切片）
 
@@ -367,10 +377,11 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 | SSH host | key + 最小权限账户 + VPN/mesh；无公开 app-server listener | 人工验收 |
 | Windows Computer Use | 在执行 host 前台运行，保持解锁；allowlist 不跨机 | 人工验收 |
 | Git 敏感边界 | auth、私钥、`config.toml`、allowlist、Clash 运行期文件不入库 | 已设计，需 CI 检查 |
-| COMMON → Claude adapter | 相对 import 只加载一份 COMMON | 已实现；新 Claude session 待行为验收 |
-| COMMON → Cursor user file rule | 生成专用 alwaysApply `.mdc`，不接管其他规则 | Windows 27 项隔离断言与 vmcc Doctor 通过；新 Cursor task 待行为验收 |
-| COMMON → Codex managed block | 更新公共区块且保留机器私有区块 | Windows 27 项隔离断言、vmcc Doctor 与重复 Sync 通过 |
-| COMMON → Antigravity managed_include | 在 `~/.gemini/AGENTS.md` 维护单行 `@[...](~/.claude/skills/global/COMMON.md)`，块外保留本机规则，运行时实时内联 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机内联验收通过；Linux 待实机复验 |
+| `ETHOS.md` 确定性编译与字节门禁 | `compile_ethos.py` 从主库母本编译 `global/ETHOS.md`、保留 `[[编号]]` 索引、验证 CRLF + Antigravity 标记块 `< 24,000` UTF-8 字节与 `--check` | 2026-12-18 实测第八稿 `23,171` 字节，四端零截断；单测与主库 `--check` 全绿 |
+| ETHOS → Claude adapter | 相对 `@ETHOS.md` 导入只加载一份正文 | 已实现；上线后复验 |
+| ETHOS → Cursor user file rule | 生成专用 alwaysApply `claude-skills-ethos.mdc`，并安全清理旧受管 `claude-skills-common.mdc`（未受管同名文件不动） | Windows PS 5.1/7 隔离回归通过；上线后复验 |
+| ETHOS → Codex managed block | 更新 `global-ethos` 公共区块（旧 `global-common` 单段合法区块原地升级）且保留机器私有区块 | Windows PS 5.1/7 隔离回归通过；上线后复验 |
+| ETHOS → Antigravity managed_include | 在 `~/.gemini/AGENTS.md` 维护 `global-ethos` 区块单行 `@[Global Ethos](~/.claude/skills/global/ETHOS.md)`（旧 `global-common` 原地升级），块外保留本机规则，运行时实时内联零截断 | 2026-12-18 Windows PS 5.1/7 隔离回归通过；Linux 待实机复验 |
 | Antigravity skills.json 清单 | 维护 `~/.gemini/config/skills.json` 本仓 `include_only`（含已叠加的 `local_skills`），保留其他条目，畸形 JSON 或重复本仓条目报冲突；跨版本快照原地替换路径 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机验证通过；2026-11-26 新增 `session-log`；2026-12-16 扩展 `releases/<hex>` 与 `-LegacySourcePaths` 原地替换及 `DuplicateRepoEntry` 冲突保护；2026-12-18 扩展 `releases/<hex>-<8hex>` 与 `local_skills` 纳管及仓外配置自动发现，PS 5.1/7 隔离回归通过，Linux 待实机复验 |
 | Windows 只读版本快照部署与回退 | `deploy_skills.ps1` 导出不含 `.git` 的只读快照、支持仓外 `<RuntimeRoot>/sync.local.json` 与 `local_skills` 真实只读叠加及 v1 确定性 SHA-256 指纹命名、fail-closed 切换 `~/.claude/skills` 联接、自动刷新四端、按 `-KeepReleases` 清理旧版并支持按 `-TargetHead` 幂等回退 | 2026-12-16 初版 PS 5.1/7 隔离回归通过；2026-12-18 补齐 `local_skills` 叠加、v1 指纹跨语言对齐与仓外配置查找，Windows PowerShell 5.1 与 PowerShell 7 隔离回归（`scripts/test_deploy_skills.ps1`、`scripts/test_sync_rules.ps1`）全项通过；下游 `ensure_claude_skills_deploy.mjs` 对齐与实机迁移由父卡 TODOHUB-1085 接续 |
 | 同 task 跨 host session upsert | task ID 不变，记录 host history，私有传输后更新同一文件 | 需先定传输层 |

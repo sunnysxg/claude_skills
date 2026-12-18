@@ -208,7 +208,9 @@ function Get-ManagedRulePlan {
         [Parameter(Mandatory)][string]$Mode,
         [Parameter(Mandatory)][string]$TargetPath,
         [Parameter(Mandatory)][string]$SourceContent,
-        [AllowEmptyString()][string]$LegacyExactContent
+        [string]$SourceRelPath = "global/ETHOS.md",
+        [AllowEmptyString()][string]$LegacyExactContent,
+        [AllowEmptyCollection()][string[]]$LegacyNames = @()
     )
 
     $markers = Get-ManagedRuleMarkers $Name
@@ -216,13 +218,21 @@ function Get-ManagedRulePlan {
         @(Get-MarkerMatches -Content $SourceContent -Marker $markers.End).Count -gt 0) {
         throw "Managed rule source contains its own markers: $Name"
     }
+    foreach ($legacyName in @($LegacyNames)) {
+        if (-not $legacyName) { continue }
+        $legacyMarkers = Get-ManagedRuleMarkers $legacyName
+        if (@(Get-MarkerMatches -Content $SourceContent -Marker $legacyMarkers.Begin).Count -gt 0 -or
+            @(Get-MarkerMatches -Content $SourceContent -Marker $legacyMarkers.End).Count -gt 0) {
+            throw "Managed rule source contains legacy markers: $Name -> $legacyName"
+        }
+    }
 
     $existing = Get-Item -LiteralPath $TargetPath -Force -ErrorAction SilentlyContinue
     if ($null -eq $existing) {
         $newline = "`n"
         $block = New-ManagedRuleBlock -Name $Name -SourceContent $SourceContent -Newline $newline
         if ($Mode -eq "cursor_mdc") {
-            $desired = "---${newline}description: Global rules generated from claude_skills/global/COMMON.md${newline}alwaysApply: true${newline}---${newline}$block$newline"
+            $desired = "---${newline}description: Global rules generated from claude_skills/${SourceRelPath}${newline}alwaysApply: true${newline}---${newline}$block$newline"
         } else {
             $desired = "$block$newline"
         }
@@ -257,7 +267,7 @@ function Get-ManagedRulePlan {
     $endMatches = @(Get-MarkerMatches -Content $content -Marker $markers.End)
 
     if ($Mode -eq "cursor_mdc") {
-        $expected = "---${newline}description: Global rules generated from claude_skills/global/COMMON.md${newline}alwaysApply: true${newline}---${newline}$block$newline"
+        $expected = "---${newline}description: Global rules generated from claude_skills/${SourceRelPath}${newline}alwaysApply: true${newline}---${newline}$block$newline"
         if ((Normalize-ManagedText $content) -ceq (Normalize-ManagedText $expected)) {
             $state = "Current"
             $detail = "generated Cursor rule is current"
@@ -300,7 +310,57 @@ function Get-ManagedRulePlan {
         }
     }
 
+    $hasAnyLegacyMarker = $false
+    $hasMalformedLegacy = $false
+    $validLegacyMatches = @()
+    foreach ($legacyName in @($LegacyNames)) {
+        if (-not $legacyName) { continue }
+        $legacyMarkers = Get-ManagedRuleMarkers $legacyName
+        $legBegin = @(Get-MarkerMatches -Content $content -Marker $legacyMarkers.Begin)
+        $legEnd = @(Get-MarkerMatches -Content $content -Marker $legacyMarkers.End)
+        if ($legBegin.Count -eq 0 -and $legEnd.Count -eq 0) {
+            continue
+        }
+        $hasAnyLegacyMarker = $true
+        if ($legBegin.Count -eq 1 -and $legEnd.Count -eq 1 -and
+            $legBegin[0].Index -lt $legEnd[0].Index) {
+            $validLegacyMatches += [PSCustomObject]@{
+                Name = $legacyName
+                Begin = $legBegin[0]
+                End = $legEnd[0]
+            }
+        } else {
+            $hasMalformedLegacy = $true
+        }
+    }
+
     if ($beginMatches.Count -eq 0 -and $endMatches.Count -eq 0) {
+        if ($hasMalformedLegacy -or $validLegacyMatches.Count -gt 1) {
+            return [PSCustomObject]@{
+                Name = $Name
+                Client = $Client
+                Mode = $Mode
+                TargetPath = $TargetPath
+                State = "Malformed"
+                DesiredContent = $null
+                Detail = "legacy managed markers are missing, duplicated, or out of order"
+            }
+        }
+        if ($validLegacyMatches.Count -eq 1) {
+            $leg = $validLegacyMatches[0]
+            $replaceStart = $leg.Begin.Index
+            $replaceEnd = $leg.End.Index + $leg.End.Length
+            $desired = $content.Substring(0, $replaceStart) + $block + $content.Substring($replaceEnd)
+            return [PSCustomObject]@{
+                Name = $Name
+                Client = $Client
+                Mode = $Mode
+                TargetPath = $TargetPath
+                State = "Legacy"
+                DesiredContent = $desired
+                Detail = "legacy managed block 'claude_skills:$($leg.Name)' will be upgraded in-place to 'claude_skills:$Name'"
+            }
+        }
         if ($content.Length -eq 0) {
             $desired = "$block$newline"
         } elseif ($content.EndsWith("$newline$newline")) {
@@ -318,6 +378,18 @@ function Get-ManagedRulePlan {
             State = "Unmanaged"
             DesiredContent = $desired
             Detail = "managed block will be appended after existing local content"
+        }
+    }
+
+    if ($hasAnyLegacyMarker) {
+        return [PSCustomObject]@{
+            Name = $Name
+            Client = $Client
+            Mode = $Mode
+            TargetPath = $TargetPath
+            State = "Malformed"
+            DesiredContent = $null
+            Detail = "both current and legacy managed markers exist in target file"
         }
     }
 
@@ -351,6 +423,83 @@ function Get-ManagedRulePlan {
         State = $state
         DesiredContent = $desired
         Detail = if ($state -eq "Current") { "managed block is current" } else { "managed block differs from source" }
+    }
+}
+
+function Get-LegacyCursorRulePlan {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Client,
+        [Parameter(Mandatory)][string]$LegacyPath,
+        [AllowEmptyCollection()][string[]]$LegacyNames = @()
+    )
+
+    $existing = Get-Item -LiteralPath $LegacyPath -Force -ErrorAction SilentlyContinue
+    if ($null -eq $existing) {
+        return $null
+    }
+    if ($existing.PSIsContainer -or
+        ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        return [PSCustomObject]@{
+            Name = $Name
+            Client = $Client
+            Mode = "cursor_mdc"
+            TargetPath = $LegacyPath
+            State = "LegacyUnmanagedSkipped"
+            DesiredContent = $null
+            Detail = "legacy Cursor rule path is a directory or reparse point; leaving untouched"
+        }
+    }
+
+    $content = [System.IO.File]::ReadAllText($LegacyPath)
+    $validMatches = @()
+    $hasMalformed = $false
+    foreach ($legacyName in @($LegacyNames)) {
+        if (-not $legacyName) { continue }
+        $legacyMarkers = Get-ManagedRuleMarkers $legacyName
+        $legBegin = @(Get-MarkerMatches -Content $content -Marker $legacyMarkers.Begin)
+        $legEnd = @(Get-MarkerMatches -Content $content -Marker $legacyMarkers.End)
+        if ($legBegin.Count -eq 0 -and $legEnd.Count -eq 0) {
+            continue
+        }
+        if ($legBegin.Count -eq 1 -and $legEnd.Count -eq 1 -and
+            $legBegin[0].Index -lt $legEnd[0].Index) {
+            $validMatches += $legacyName
+        } else {
+            $hasMalformed = $true
+        }
+    }
+
+    if ($hasMalformed -or $validMatches.Count -gt 1) {
+        return [PSCustomObject]@{
+            Name = $Name
+            Client = $Client
+            Mode = "cursor_mdc"
+            TargetPath = $LegacyPath
+            State = "Malformed"
+            DesiredContent = $null
+            Detail = "legacy Cursor rule has malformed or duplicate managed markers"
+        }
+    }
+    if ($validMatches.Count -eq 1) {
+        return [PSCustomObject]@{
+            Name = $Name
+            Client = $Client
+            Mode = "cursor_mdc"
+            TargetPath = $LegacyPath
+            State = "LegacyCleanup"
+            DesiredContent = $null
+            Detail = "legacy managed Cursor rule 'claude_skills:$($validMatches[0])' should be removed"
+        }
+    }
+    return [PSCustomObject]@{
+        Name = $Name
+        Client = $Client
+        Mode = "cursor_mdc"
+        TargetPath = $LegacyPath
+        State = "LegacyUnmanagedSkipped"
+        DesiredContent = $null
+        Detail = "legacy Cursor path has no managed markers; leaving untouched"
     }
 }
 
@@ -1087,6 +1236,7 @@ foreach ($clientName in $selectedClients) {
 }
 
 $managedRulePlans = @()
+$legacyCleanupPlans = @()
 if ($manageRules) {
     $managedRuleTargetPaths = @{}
     $managedRules = Get-ObjectProperty $manifest "managed_rules"
@@ -1098,10 +1248,30 @@ if ($manageRules) {
         if ($ruleName -notmatch "^[a-z0-9][a-z0-9-]{0,63}$") {
             throw "Invalid managed rule name: $ruleName"
         }
+        $ruleLegacyNames = @()
+        $legacyNamesProp = $rule.PSObject.Properties["legacy_names"]
+        if ($null -ne $legacyNamesProp -and $null -ne $legacyNamesProp.Value) {
+            if (-not ($legacyNamesProp.Value -is [System.Array])) {
+                throw "Managed rule legacy_names must be an array: $ruleName"
+            }
+            foreach ($ln in $legacyNamesProp.Value) {
+                $lnStr = [string]$ln
+                if ($lnStr -notmatch "^[a-z0-9][a-z0-9-]{0,63}$") {
+                    throw "Invalid managed rule legacy_name: $ruleName -> $lnStr"
+                }
+                if ($lnStr -ceq $ruleName) {
+                    throw "Managed rule legacy_name must differ from current name: $ruleName"
+                }
+                if ($ruleLegacyNames -notcontains $lnStr) {
+                    $ruleLegacyNames += $lnStr
+                }
+            }
+        }
         if (-not (Test-EntryPlatform $rule)) {
             continue
         }
 
+        $ruleSourceRel = ([string]$rule.source).Replace("\", "/")
         $ruleSourcePath = Expand-PortablePath -PathValue ([string]$rule.source) -BasePath $sourceRoot
         $normalizedSourceRoot = Get-NormalizedPath $sourceRoot
         $sourcePrefix = $normalizedSourceRoot + [System.IO.Path]::DirectorySeparatorChar
@@ -1152,7 +1322,46 @@ if ($manageRules) {
                 -Mode $mode `
                 -TargetPath $targetPath `
                 -SourceContent $effectiveSourceContent `
-                -LegacyExactContent $legacyExactContent
+                -SourceRelPath $ruleSourceRel `
+                -LegacyExactContent $legacyExactContent `
+                -LegacyNames $ruleLegacyNames
+
+            if ($mode -eq "cursor_mdc") {
+                $legacyPathsProp = $target.PSObject.Properties["legacy_paths"]
+                if ($null -ne $legacyPathsProp -and $null -ne $legacyPathsProp.Value) {
+                    if (-not ($legacyPathsProp.Value -is [System.Array])) {
+                        throw "Managed rule target legacy_paths must be an array: $ruleName -> $targetClient"
+                    }
+                    $seenLegacyPaths = @{}
+                    foreach ($rawLegacyPath in $legacyPathsProp.Value) {
+                        $lpStr = [string]$rawLegacyPath
+                        if (-not $lpStr -or -not $lpStr.Trim()) {
+                            throw "Managed rule target legacy_paths contains empty path: $ruleName -> $targetClient"
+                        }
+                        $expandedLegacyPath = Expand-PortablePath -PathValue $lpStr.Trim() -BasePath $repoRoot
+                        $normalizedLegacyPath = Get-NormalizedPath $expandedLegacyPath
+                        if ((Test-SamePath $normalizedLegacyPath $normalizedSourceRoot) -or
+                            $normalizedLegacyPath.StartsWith($sourcePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                            throw "Refusing to inspect legacy rule path inside the source repository: $expandedLegacyPath"
+                        }
+                        if (Test-SamePath $normalizedLegacyPath $normalizedTarget) {
+                            throw "Legacy rule path must differ from target path: $expandedLegacyPath"
+                        }
+                        if ($seenLegacyPaths.ContainsKey($normalizedLegacyPath)) {
+                            continue
+                        }
+                        $seenLegacyPaths[$normalizedLegacyPath] = $true
+                        $cleanupPlan = Get-LegacyCursorRulePlan `
+                            -Name $ruleName `
+                            -Client $targetClient `
+                            -LegacyPath $expandedLegacyPath `
+                            -LegacyNames $ruleLegacyNames
+                        if ($null -ne $cleanupPlan) {
+                            $legacyCleanupPlans += $cleanupPlan
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1176,8 +1385,9 @@ $ruleConflicts = 0
 $ruleMissingOrStale = 0
 $ruleIndex = 0
 $ruleConflictStates = @("UnmanagedFile", "Malformed", "UnsafeTarget")
+$allRulePlans = @($managedRulePlans) + @($legacyCleanupPlans)
 $blockRuleWrites = $Command -eq "Sync" -and -not $DryRun -and
-    @($managedRulePlans | Where-Object { $_.State -in $ruleConflictStates }).Count -gt 0
+    @($allRulePlans | Where-Object { $_.State -in $ruleConflictStates }).Count -gt 0
 
 foreach ($plan in $managedRulePlans) {
     $ruleIndex += 1
@@ -1204,6 +1414,36 @@ foreach ($plan in $managedRulePlans) {
         }
         default {
             Write-Host "$prefix CONFLICT: $($plan.Detail) -> $($plan.TargetPath)" -ForegroundColor Red
+            $ruleConflicts += 1
+        }
+    }
+}
+
+$cleanupIndex = 0
+foreach ($cleanup in $legacyCleanupPlans) {
+    $cleanupIndex += 1
+    $prefix = "[legacy $cleanupIndex/$($legacyCleanupPlans.Count)] [rule:$($cleanup.Client)] $($cleanup.Name)"
+    switch ($cleanup.State) {
+        "LegacyCleanup" {
+            if ($Command -eq "Doctor") {
+                Write-Host "$prefix LEGACYCLEANUP: $($cleanup.Detail) -> $($cleanup.TargetPath)" -ForegroundColor Yellow
+                $ruleMissingOrStale += 1
+            } elseif ($DryRun) {
+                Write-Host "$prefix would remove legacy managed file -> $($cleanup.TargetPath)"
+                $ruleChanges += 1
+            } elseif ($blockRuleWrites) {
+                Write-Host "$prefix not removed because managed-rule preflight found a conflict -> $($cleanup.TargetPath)" -ForegroundColor Yellow
+            } else {
+                [System.IO.File]::Delete($cleanup.TargetPath)
+                Write-Host "$prefix removed legacy managed file -> $($cleanup.TargetPath)" -ForegroundColor Green
+                $ruleChanges += 1
+            }
+        }
+        "LegacyUnmanagedSkipped" {
+            Write-Host "$prefix SKIP: $($cleanup.Detail) -> $($cleanup.TargetPath)" -ForegroundColor Yellow
+        }
+        default {
+            Write-Host "$prefix CONFLICT: $($cleanup.Detail) -> $($cleanup.TargetPath)" -ForegroundColor Red
             $ruleConflicts += 1
         }
     }

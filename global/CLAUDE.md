@@ -1,1 +1,1 @@
-@COMMON.md
+@ETHOS.md

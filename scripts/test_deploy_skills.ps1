@@ -369,6 +369,8 @@ try {
     $metaA = [System.IO.File]::ReadAllText($metaAPath) | ConvertFrom-Json
     Assert-True ($metaA.commit -eq $shaA) "meta commit must match shaA"
     Assert-True ($metaA.shortCommit -eq $shortA) "meta shortCommit must match shortA"
+    Assert-True ($null -eq $metaA.localSkillsHash) "meta localSkillsHash must be null when no local_skills active"
+    Assert-True (@($metaA.localSkills).Count -eq 0) "meta localSkills must be empty array when no local_skills active"
     Assert-True (Test-SamePath ([string]$metaA.sourceRepo) $tempRepo) "meta sourceRepo must match tempRepo"
     Assert-True ([bool]$metaA.deployedAt) "meta deployedAt must be set"
 
@@ -667,6 +669,424 @@ try {
     Assert-True (Test-SamePath (Get-LinkTarget $linkPath) $releaseF) "default git HEAD deploy with -SkipSync must switch LinkPath to release F"
     Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $agySkillsJsonPath).Hash -eq $skillsJsonBeforeSkip) "-SkipSync must not modify skills.json"
     Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $cursorRulePath).Hash -eq $cursorRuleBeforeSkip) "-SkipSync must not modify Cursor rule"
+
+    # -------------------------------------------------------------------------
+    # Case 11: Out-of-repo <RuntimeRoot>/sync.local.json precedence, local_skills
+    #          real read-only overlay, exclusion of __pycache__/*.pyc/.git/.DS_Store/Thumbs.db,
+    #          deterministic v1 SHA-256 hash (cross-checked with independent implementation),
+    #          Antigravity <12hex> -> <12hex>-<8hex> in-place replacement,
+    #          Cursor/Codex legacy manual junction repair, and no-arg Doctor via junction.
+    # -------------------------------------------------------------------------
+    function Compute-ExpectedV1Hash {
+        param([object[]]$Skills)
+
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        $nl = $utf8.GetBytes("`n")
+        $sha = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+        try {
+            $sortedSkills = New-Object "System.Collections.Generic.SortedDictionary[string, object]" ([System.StringComparer]::Ordinal)
+            foreach ($s in $Skills) {
+                $sortedSkills[[string]$s.Name] = $s
+            }
+            foreach ($s in $sortedSkills.Values) {
+                $sortedFiles = New-Object "System.Collections.Generic.SortedDictionary[string, string]" ([System.StringComparer]::Ordinal)
+                foreach ($rel in $s.Files.Keys) {
+                    $sortedFiles[[string]$rel] = [string]$s.Files[$rel]
+                }
+                foreach ($kv in $sortedFiles.GetEnumerator()) {
+                    $fileBytes = [System.IO.File]::ReadAllBytes($kv.Value)
+                    $hdr = "$($s.Name)`0$($kv.Key)`0$($fileBytes.Length)`0"
+                    $sha.AppendData($utf8.GetBytes($hdr))
+                    if ($fileBytes.Length -gt 0) {
+                        $sha.AppendData($fileBytes)
+                    }
+                    $sha.AppendData($nl)
+                }
+            }
+            return ([System.BitConverter]::ToString($sha.GetHashAndReset()) -replace "-", "").ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
+    }
+
+    # First ensure commit F (without local_skills) is synced cleanly so skills.json holds <shortF>.
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF,
+        "-RuntimeRoot", $runtimeRoot,
+        "-LinkPath", $linkPath,
+        "-KeepReleases", "5"
+    )
+    Assert-True ($res.ExitCode -eq 0) "sync commit F before local_skills upgrade should succeed: $($res.Output)"
+    $skillsJsonBeforeLocal = [System.IO.File]::ReadAllText($agySkillsJsonPath) | ConvertFrom-Json
+    Assert-True ([string]$skillsJsonBeforeLocal.entries[1].path -ceq ($releaseF.Replace("\", "/"))) "skills.json must point to plain <12hex> release F before upgrade"
+
+    $localSkillsRoot = Join-Path $tempRoot "local-skills"
+    $vaultOpsDir = Join-Path $localSkillsRoot "vault-ops"
+    $alphaOpsDir = Join-Path $localSkillsRoot "alpha-ops"
+    $disabledLocalDir = Join-Path $localSkillsRoot "disabled-local"
+    $overrideDisabledDir = Join-Path $localSkillsRoot "override-disabled-local"
+
+    $cjkLocalBody = "# " + [char]0x79C1 + [char]0x6709 + [char]0x6280 + [char]0x80FD + "`n"
+    Write-Utf8 (Join-Path $vaultOpsDir "SKILL.md") ("---`nname: vault-ops`ndescription: vault`n---`n" + $cjkLocalBody)
+    Write-Utf8 (Join-Path $vaultOpsDir "scripts\vault_ops.py") "print('vault v1')`n"
+    Write-Utf8 (Join-Path $vaultOpsDir "scripts\Zebra.txt") "uppercase Z sorts before lowercase a in Ordinal`n"
+    Write-Utf8 (Join-Path $vaultOpsDir "scripts\apple.txt") "lowercase a`n"
+    # Excluded artifacts that must be ignored for both hash and snapshot copy
+    Write-Utf8 (Join-Path $vaultOpsDir "__pycache__\mod.cpython-312.pyc") "bytecode1"
+    Write-Utf8 (Join-Path $vaultOpsDir "scripts\__pycache__\helper.pyc") "bytecode2"
+    Write-Utf8 (Join-Path $vaultOpsDir "scripts\legacy.pyo") "bytecode3"
+    Write-Utf8 (Join-Path $vaultOpsDir ".git\HEAD") "ref: refs/heads/main`n"
+    Write-Utf8 (Join-Path $vaultOpsDir ".DS_Store") "mac-meta"
+    Write-Utf8 (Join-Path $vaultOpsDir "Thumbs.db") "win-thumb"
+
+    Write-Utf8 (Join-Path $alphaOpsDir "SKILL.md") "---`nname: alpha-ops`ndescription: alpha`n---`nalpha body`n"
+    Write-Utf8 (Join-Path $alphaOpsDir "empty.txt") ""
+
+    Write-Utf8 (Join-Path $disabledLocalDir "SKILL.md") "---`nname: disabled-local`ndescription: off`n---`n"
+    Write-Utf8 (Join-Path $overrideDisabledDir "SKILL.md") "---`nname: override-disabled-local`ndescription: off2`n---`n"
+
+    # Pre-create legacy manual junctions pointing directly to writable local skill dir
+    New-Item -ItemType Junction -Path (Join-Path $cursorSkillsDir "vault-ops") -Target $vaultOpsDir | Out-Null
+    New-Item -ItemType Junction -Path (Join-Path $codexSkillsDir "vault-ops") -Target $vaultOpsDir | Out-Null
+
+    # Place sync.local.json inside <RuntimeRoot> (must take precedence over <RepoRoot>/sync.local.json!)
+    $runtimeLocalConfigPath = Join-Path $runtimeRoot "sync.local.json"
+    Write-Utf8 $runtimeLocalConfigPath (@{
+        machine_id = "runtime-local-host"
+        clients = @{
+            cursor = @{ enabled = $true }
+            codex = @{ enabled = $true }
+            antigravity = @{ enabled = $true }
+        }
+        skills = @{
+            "optional-skill" = @{ enabled = $false }
+            "override-disabled-local" = @{ enabled = $false }
+        }
+        local_skills = @(
+            [ordered]@{
+                name = "vault-ops"
+                source = "..\local-skills\vault-ops"
+                platforms = @("windows", "linux")
+                targets = @("cursor", "codex", "antigravity")
+                enabled = $true
+            },
+            [ordered]@{
+                name = "alpha-ops"
+                source = $alphaOpsDir
+            },
+            [ordered]@{
+                name = "linux-only-local"
+                source = "/nonexistent/linux-only"
+                platforms = @("linux")
+            },
+            [ordered]@{
+                name = "disabled-local"
+                source = $disabledLocalDir
+                enabled = $false
+            },
+            [ordered]@{
+                name = "override-disabled-local"
+                source = $overrideDisabledDir
+                enabled = $true
+            }
+        )
+    } | ConvertTo-Json -Depth 8)
+
+    $expectedHash1 = Compute-ExpectedV1Hash -Skills @(
+        [PSCustomObject]@{
+            Name = "vault-ops"
+            Files = @{
+                "SKILL.md" = (Join-Path $vaultOpsDir "SKILL.md")
+                "scripts/vault_ops.py" = (Join-Path $vaultOpsDir "scripts\vault_ops.py")
+                "scripts/Zebra.txt" = (Join-Path $vaultOpsDir "scripts\Zebra.txt")
+                "scripts/apple.txt" = (Join-Path $vaultOpsDir "scripts\apple.txt")
+            }
+        },
+        [PSCustomObject]@{
+            Name = "alpha-ops"
+            Files = @{
+                "SKILL.md" = (Join-Path $alphaOpsDir "SKILL.md")
+                "empty.txt" = (Join-Path $alphaOpsDir "empty.txt")
+            }
+        }
+    )
+
+    # Cross-check v1 hash against Node.js if node is installed in PATH (via temp files for PS 5.1 arg-quoting safety)
+    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($null -ne $nodeCmd) {
+        $nodeCheckScriptPath = Join-Path $tempRoot "check-v1-hash.cjs"
+        $nodePayloadPath = Join-Path $tempRoot "check-v1-payload.json"
+        $nodeCheckScript = @'
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const skills = JSON.parse(fs.readFileSync(process.argv[2], "utf8")).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+const skipExact = new Set(["__pycache__", ".git", ".ds_store", "thumbs.db"]);
+function shouldSkip(seg) {
+  const low = seg.toLowerCase();
+  return skipExact.has(low) || low.endsWith(".pyc") || low.endsWith(".pyo");
+}
+function walk(dir, prefix = "") {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (shouldSkip(ent.name)) continue;
+    const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...walk(full, rel));
+    else if (ent.isFile()) out.push({ rel, full });
+  }
+  out.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  return out;
+}
+const h = crypto.createHash("sha256");
+for (const s of skills) {
+  for (const f of walk(s.dir)) {
+    const buf = fs.readFileSync(f.full);
+    h.update(Buffer.from(`${s.name}\0${f.rel}\0${buf.length}\0`, "utf8"));
+    h.update(buf);
+    h.update(Buffer.from("\n", "utf8"));
+  }
+}
+process.stdout.write(h.digest("hex"));
+'@
+        Write-Utf8 $nodeCheckScriptPath $nodeCheckScript
+        Write-Utf8 $nodePayloadPath (ConvertTo-Json -Compress @(
+            @{ name = "vault-ops"; dir = $vaultOpsDir },
+            @{ name = "alpha-ops"; dir = $alphaOpsDir }
+        ))
+        $nodeHash1 = (& node $nodeCheckScriptPath $nodePayloadPath).Trim()
+        Assert-True ($nodeHash1 -ceq $expectedHash1) "PS reference hash must match independent Node.js v1 hash ($nodeHash1 vs $expectedHash1)"
+    }
+
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF,
+        "-RuntimeRoot", $runtimeRoot,
+        "-LinkPath", $linkPath,
+        "-KeepReleases", "5"
+    )
+    Assert-True ($res.ExitCode -eq 0) "deploy commit F with local_skills should succeed: $($res.Output)"
+    Assert-True ($res.Output.Contains($runtimeLocalConfigPath)) "deploy must prefer <RuntimeRoot>/sync.local.json over <RepoRoot>/sync.local.json"
+
+    $releaseIdLocal1 = "$shortF-$($expectedHash1.Substring(0, 8))"
+    $releaseLocal1 = Join-Path $runtimeRoot "releases\$releaseIdLocal1"
+    Assert-True (Test-Path -LiteralPath $releaseLocal1 -PathType Container) "release directory must use <12hex>-<8hex> name: $releaseLocal1"
+
+    $metaLocal1Path = Join-Path $releaseLocal1 ".deploy-meta.json"
+    $metaLocal1 = [System.IO.File]::ReadAllText($metaLocal1Path) | ConvertFrom-Json
+    Assert-True ($metaLocal1.commit -eq $shaF) "local release meta commit must match shaF"
+    Assert-True ($metaLocal1.localSkillsHash -ceq $expectedHash1) "local release meta localSkillsHash must match v1 SHA-256 contract"
+    Assert-True ((@($metaLocal1.localSkills) -join ",") -ceq "alpha-ops,vault-ops") "meta localSkills must be Ordinal-sorted active names"
+
+    # Verify local skills are real read-only files (not junctions) and excluded files are absent
+    $snapVaultDirItem = Get-Item -LiteralPath (Join-Path $releaseLocal1 "vault-ops") -Force
+    Assert-True ($snapVaultDirItem.PSIsContainer -and -not ($snapVaultDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) "snapshot vault-ops must be a real directory, not a junction"
+    $snapVaultSkillAttr = [System.IO.File]::GetAttributes((Join-Path $releaseLocal1 "vault-ops\SKILL.md"))
+    $snapVaultPyAttr = [System.IO.File]::GetAttributes((Join-Path $releaseLocal1 "vault-ops\scripts\vault_ops.py"))
+    Assert-True ([bool]($snapVaultSkillAttr -band [System.IO.FileAttributes]::ReadOnly)) "snapshot vault-ops/SKILL.md must be ReadOnly"
+    Assert-True ([bool]($snapVaultPyAttr -band [System.IO.FileAttributes]::ReadOnly)) "snapshot vault-ops/scripts/vault_ops.py must be ReadOnly"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $releaseLocal1 "vault-ops\__pycache__"))) "snapshot must exclude __pycache__"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $releaseLocal1 "vault-ops\scripts\__pycache__"))) "snapshot must exclude nested __pycache__"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $releaseLocal1 "vault-ops\scripts\legacy.pyo"))) "snapshot must exclude *.pyo"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $releaseLocal1 "vault-ops\.git"))) "snapshot must exclude .git"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $releaseLocal1 "vault-ops\.DS_Store"))) "snapshot must exclude .DS_Store"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $releaseLocal1 "vault-ops\Thumbs.db"))) "snapshot must exclude Thumbs.db"
+    Assert-True (Test-Path -LiteralPath (Join-Path $releaseLocal1 "alpha-ops\empty.txt") -PathType Leaf) "snapshot must copy 0-byte regular files"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $releaseLocal1 "disabled-local"))) "disabled local skill must not be copied"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $releaseLocal1 "override-disabled-local"))) "skills.<name>.enabled=false local skill must not be copied"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $releaseLocal1 "linux-only-local"))) "other-platform local skill must not be copied"
+
+    # Verify LinkPath, Cursor/Codex repaired junctions, and Antigravity single in-place entry
+    Assert-True (Test-SamePath (Get-LinkTarget $linkPath) $releaseLocal1) "LinkPath must switch to <12hex>-<8hex> release"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $cursorSkillsDir "vault-ops")) (Join-Path $releaseLocal1 "vault-ops")) "Cursor legacy manual vault-ops junction must be repaired to snapshot"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $codexSkillsDir "vault-ops")) (Join-Path $releaseLocal1 "vault-ops")) "Codex legacy manual vault-ops junction must be repaired to snapshot"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $cursorSkillsDir "alpha-ops")) (Join-Path $releaseLocal1 "alpha-ops")) "Cursor alpha-ops junction must point to snapshot"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $codexSkillsDir "alpha-ops")) (Join-Path $releaseLocal1 "alpha-ops")) "Codex alpha-ops junction must point to snapshot"
+
+    $skillsJsonLocal1 = [System.IO.File]::ReadAllText($agySkillsJsonPath) | ConvertFrom-Json
+    Assert-True (@($skillsJsonLocal1.entries).Count -eq 2) "skills.json must replace <12hex> with <12hex>-<8hex> in-place with zero duplication"
+    Assert-True ([string]$skillsJsonLocal1.entries[0].path -eq "/other/team-skills") "third-party skills.json entry must survive local_skills upgrade"
+    Assert-True ([string]$skillsJsonLocal1.entries[1].path -ceq ($releaseLocal1.Replace("\", "/"))) "skills.json repo entry path must update to <12hex>-<8hex>"
+    Assert-True ((@($skillsJsonLocal1.entries[1].include_only) -join ",") -ceq "demo-skill,second-skill,alpha-ops,vault-ops") "skills.json include_only must include public + Ordinal-sorted local_skills"
+
+    # Doctor WITHOUT -LocalConfigPath from snapshot directly AND through $linkPath junction
+    $res = Invoke-Script -ScriptPath (Join-Path $releaseLocal1 "scripts\sync_skills.ps1") -Arguments @(
+        "-Command", "Doctor",
+        "-Scope", "All"
+    )
+    Assert-True ($res.ExitCode -eq 0) "Doctor from snapshot without -LocalConfigPath must auto-find <RuntimeRoot>/sync.local.json and pass: $($res.Output)"
+    Assert-True ($res.Output.Contains($runtimeLocalConfigPath)) "Doctor output must report auto-discovered <RuntimeRoot>/sync.local.json"
+
+    $res = Invoke-Script -ScriptPath (Join-Path $linkPath "scripts\sync_skills.ps1") -Arguments @(
+        "-Command", "Doctor",
+        "-Scope", "All"
+    )
+    Assert-True ($res.ExitCode -eq 0) "Doctor via LinkPath junction without -LocalConfigPath must resolve snapshot and pass: $($res.Output)"
+
+    # -------------------------------------------------------------------------
+    # Case 12: Idempotent reuse when unchanged or only excluded files change;
+    #          new immutable snapshot on real local skill edit (same HEAD);
+    #          KeepReleases prunes old <12hex> releases alongside <12hex>-<8hex>.
+    # -------------------------------------------------------------------------
+    $metaLocal1DeployedAt = [string]$metaLocal1.deployedAt
+    $metaLocal1Mtime = (Get-Item -LiteralPath $metaLocal1Path).LastWriteTimeUtc
+    Start-Sleep -Milliseconds 100
+    # Touch only excluded artifacts -> must NOT change hash or recreate snapshot
+    Write-Utf8 (Join-Path $vaultOpsDir "__pycache__\mod.cpython-312.pyc") "bytecode-modified"
+    Write-Utf8 (Join-Path $vaultOpsDir "scripts\fresh.pyc") "bytecode-new"
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF,
+        "-RuntimeRoot", $runtimeRoot,
+        "-LinkPath", $linkPath,
+        "-KeepReleases", "5"
+    )
+    Assert-True ($res.ExitCode -eq 0) "idempotent re-deploy after excluded file edits should succeed: $($res.Output)"
+    $metaLocal1After = [System.IO.File]::ReadAllText($metaLocal1Path) | ConvertFrom-Json
+    Assert-True ([string]$metaLocal1After.deployedAt -eq $metaLocal1DeployedAt) "idempotent re-deploy must reuse <12hex>-<8hex> snapshot"
+    Assert-True ((Get-Item -LiteralPath $metaLocal1Path).LastWriteTimeUtc -eq $metaLocal1Mtime) "idempotent re-deploy must not modify snapshot mtime"
+
+    # Edit a real local skill file under the SAME Git commit F -> triggers new immutable snapshot
+    Write-Utf8 (Join-Path $vaultOpsDir "scripts\vault_ops.py") "print('vault v2')`n"
+    $expectedHash2 = Compute-ExpectedV1Hash -Skills @(
+        [PSCustomObject]@{
+            Name = "vault-ops"
+            Files = @{
+                "SKILL.md" = (Join-Path $vaultOpsDir "SKILL.md")
+                "scripts/vault_ops.py" = (Join-Path $vaultOpsDir "scripts\vault_ops.py")
+                "scripts/Zebra.txt" = (Join-Path $vaultOpsDir "scripts\Zebra.txt")
+                "scripts/apple.txt" = (Join-Path $vaultOpsDir "scripts\apple.txt")
+            }
+        },
+        [PSCustomObject]@{
+            Name = "alpha-ops"
+            Files = @{
+                "SKILL.md" = (Join-Path $alphaOpsDir "SKILL.md")
+                "empty.txt" = (Join-Path $alphaOpsDir "empty.txt")
+            }
+        }
+    )
+    Assert-True ($expectedHash2 -cne $expectedHash1) "editing local skill file must change v1 hash"
+
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF,
+        "-RuntimeRoot", $runtimeRoot,
+        "-LinkPath", $linkPath,
+        "-KeepReleases", "2"
+    )
+    Assert-True ($res.ExitCode -eq 0) "deploy commit F after local skill edit should succeed: $($res.Output)"
+    $releaseIdLocal2 = "$shortF-$($expectedHash2.Substring(0, 8))"
+    $releaseLocal2 = Join-Path $runtimeRoot "releases\$releaseIdLocal2"
+    Assert-True (Test-Path -LiteralPath $releaseLocal2 -PathType Container) "edited local skill must create new immutable release directory"
+    Assert-True (Test-SamePath (Get-LinkTarget $linkPath) $releaseLocal2) "LinkPath must switch to new local_skills snapshot"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $cursorSkillsDir "vault-ops")) (Join-Path $releaseLocal2 "vault-ops")) "Cursor vault-ops must switch to new snapshot"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $codexSkillsDir "vault-ops")) (Join-Path $releaseLocal2 "vault-ops")) "Codex vault-ops must switch to new snapshot"
+
+    $skillsJsonLocal2 = [System.IO.File]::ReadAllText($agySkillsJsonPath) | ConvertFrom-Json
+    Assert-True (@($skillsJsonLocal2.entries).Count -eq 2) "skills.json must still have 2 entries after local_skills hash change"
+    Assert-True ([string]$skillsJsonLocal2.entries[1].path -ceq ($releaseLocal2.Replace("\", "/"))) "skills.json must replace old <12hex>-<8hex> with new one in-place"
+
+    # KeepReleases=2 should keep releaseLocal1 and releaseLocal2, and prune older plain <12hex> releaseF
+    Assert-True (Test-Path -LiteralPath $releaseLocal1 -PathType Container) "previous local_skills release must be kept within KeepReleases=2"
+    Assert-True (Test-Path -LiteralPath $releaseLocal2 -PathType Container) "active local_skills release must be kept"
+    Assert-True (-not (Test-Path -LiteralPath $releaseF)) "older plain <12hex> release F must be pruned by KeepReleases=2"
+
+    # -------------------------------------------------------------------------
+    # Case 13: Fail-closed validations for local_skills in deploy_skills.ps1
+    # -------------------------------------------------------------------------
+    $badConfigsDir = Join-Path $tempRoot "bad-local-configs"
+
+    # 13a: Collision with public manifest skill
+    $badPublicConflict = Join-Path $badConfigsDir "public-conflict.json"
+    Write-Utf8 $badPublicConflict (@{
+        local_skills = @([ordered]@{ name = "demo-skill"; source = $vaultOpsDir })
+    } | ConvertTo-Json -Depth 6)
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF, "-RuntimeRoot", $runtimeRoot, "-LinkPath", $linkPath,
+        "-LocalConfigPath", $badPublicConflict
+    )
+    Assert-True ($res.ExitCode -ne 0) "local_skills colliding with public manifest skill must fail-closed"
+
+    # 13b: Duplicate name inside local_skills
+    $badDupLocal = Join-Path $badConfigsDir "dup-local.json"
+    Write-Utf8 $badDupLocal (@{
+        local_skills = @(
+            [ordered]@{ name = "vault-ops"; source = $vaultOpsDir },
+            [ordered]@{ name = "vault-ops"; source = $alphaOpsDir }
+        )
+    } | ConvertTo-Json -Depth 6)
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF, "-RuntimeRoot", $runtimeRoot, "-LinkPath", $linkPath,
+        "-LocalConfigPath", $badDupLocal
+    )
+    Assert-True ($res.ExitCode -ne 0) "duplicate names inside local_skills must fail-closed"
+
+    # 13c: Collision with top-level git archive directory (scripts)
+    $badArchiveConflict = Join-Path $badConfigsDir "archive-conflict.json"
+    Write-Utf8 $badArchiveConflict (@{
+        local_skills = @([ordered]@{ name = "scripts"; source = $vaultOpsDir })
+    } | ConvertTo-Json -Depth 6)
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF, "-RuntimeRoot", $runtimeRoot, "-LinkPath", $linkPath,
+        "-LocalConfigPath", $badArchiveConflict
+    )
+    Assert-True ($res.ExitCode -ne 0) "local_skills colliding with git archive top-level entry must fail-closed"
+
+    # 13d: Missing source directory
+    $badMissingDir = Join-Path $badConfigsDir "missing-dir.json"
+    Write-Utf8 $badMissingDir (@{
+        local_skills = @([ordered]@{ name = "ghost-ops"; source = (Join-Path $localSkillsRoot "does-not-exist") })
+    } | ConvertTo-Json -Depth 6)
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF, "-RuntimeRoot", $runtimeRoot, "-LinkPath", $linkPath,
+        "-LocalConfigPath", $badMissingDir
+    )
+    Assert-True ($res.ExitCode -ne 0) "local_skills with missing source directory must fail-closed"
+
+    # 13e: Existing directory missing SKILL.md
+    $noSkillMdDir = Join-Path $localSkillsRoot "no-skill-md"
+    Write-Utf8 (Join-Path $noSkillMdDir "README.md") "no skill md here`n"
+    $badMissingSkillMd = Join-Path $badConfigsDir "missing-skill-md.json"
+    Write-Utf8 $badMissingSkillMd (@{
+        local_skills = @([ordered]@{ name = "no-skill-md"; source = $noSkillMdDir })
+    } | ConvertTo-Json -Depth 6)
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF, "-RuntimeRoot", $runtimeRoot, "-LinkPath", $linkPath,
+        "-LocalConfigPath", $badMissingSkillMd
+    )
+    Assert-True ($res.ExitCode -ne 0) "local_skills missing SKILL.md must fail-closed"
+
+    # 13f: Undeclared target client
+    $badTarget = Join-Path $badConfigsDir "bad-target.json"
+    Write-Utf8 $badTarget (@{
+        local_skills = @([ordered]@{ name = "vault-ops"; source = $vaultOpsDir; targets = @("cursor", "unknown-client") })
+    } | ConvertTo-Json -Depth 6)
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF, "-RuntimeRoot", $runtimeRoot, "-LinkPath", $linkPath,
+        "-LocalConfigPath", $badTarget
+    )
+    Assert-True ($res.ExitCode -ne 0) "local_skills with undeclared target client must fail-closed"
+
+    # 13g: Unsupported platform
+    $badPlatform = Join-Path $badConfigsDir "bad-platform.json"
+    Write-Utf8 $badPlatform (@{
+        local_skills = @([ordered]@{ name = "vault-ops"; source = $vaultOpsDir; platforms = @("macos") })
+    } | ConvertTo-Json -Depth 6)
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF, "-RuntimeRoot", $runtimeRoot, "-LinkPath", $linkPath,
+        "-LocalConfigPath", $badPlatform
+    )
+    Assert-True ($res.ExitCode -ne 0) "local_skills with unsupported platform must fail-closed"
+
+    # 13h: Corrupted .deploy-meta.json localSkillsHash mismatch must fail-closed on reuse
+    $metaLocal2Path = Join-Path $releaseLocal2 ".deploy-meta.json"
+    $metaLocal2Attr = [System.IO.File]::GetAttributes($metaLocal2Path)
+    [System.IO.File]::SetAttributes($metaLocal2Path, ($metaLocal2Attr -band (-bnot [System.IO.FileAttributes]::ReadOnly)))
+    $corruptMeta = [System.IO.File]::ReadAllText($metaLocal2Path) | ConvertFrom-Json
+    $corruptMeta.localSkillsHash = "0000000000000000000000000000000000000000000000000000000000000000"
+    Write-Utf8 $metaLocal2Path (($corruptMeta | ConvertTo-Json -Depth 5) + "`n")
+    $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
+        "-TargetHead", $shaF, "-RuntimeRoot", $runtimeRoot, "-LinkPath", $linkPath
+    )
+    Assert-True ($res.ExitCode -ne 0) "existing release directory with mismatched localSkillsHash in .deploy-meta.json must fail-closed"
 
     Write-Host "PASS: $testCount assertions ($psExe $($PSVersionTable.PSVersion))"
 } finally {

@@ -14,22 +14,34 @@
   的真实目录），JSON 畸形或重复本仓条目必须报冲突且不覆盖。
 - Windows 同步器必须保持 `-DryRun`、`Doctor`、幂等、错误链接显式修复，以及普通文件/
   真实目录绝不覆盖；规则同步还必须保持 `Scope=Skills/Rules/All`、原子写入和块外内容
-  保留。Antigravity `skills.json` 同步支持自动识别同 `releases/<hex>` 历史快照路径与
-  `-LegacySourcePaths` 并原地替换，命中多条重复本仓条目时仍报 `DuplicateRepoEntry`
-  冲突且不覆盖。
+  保留。未显式传 `-LocalConfigPath` 时按 `<RuntimeRoot>/sync.local.json`（运行于或经联接
+  指向 `<RuntimeRoot>/releases/<releaseId>` 时）→ `<RepoRoot>/sync.local.json` →
+  `~/.claude/skills-runtime/sync.local.json` 依次查找，并支持读取 `local_skills`（快照态
+  自动指向快照内只读副本，非快照独立态跳过仓外项的 Antigravity `include_only` 并清晰提示）。
+  Antigravity `skills.json` 同步支持自动识别同 `releases/<hex>` 与
+  `releases/<hex>-<8位指纹>` 历史快照路径及 `-LegacySourcePaths` 并原地替换，命中多条
+  重复本仓条目时仍报 `DuplicateRepoEntry` 冲突且不覆盖。
 - Windows 只读版本快照部署走 `scripts/deploy_skills.ps1`：按 `-TargetHead`（默认取
   `CODEX_TASKBOARD_DEPLOY_TARGET_HEAD` 或 `HEAD`）用 `git archive` 导出不含 `.git` 的
-  只读快照至 `<RuntimeRoot>/releases/<12位短SHA>`（默认 `~/.claude/skills-runtime`），
+  只读快照至 `<RuntimeRoot>/releases/<releaseId>`（默认 `~/.claude/skills-runtime`）；
+  未传 `-LocalConfigPath` 时优先读 `<RuntimeRoot>/sync.local.json`，其次回退
+  `<RepoRoot>/sync.local.json`。存在启用的 `local_skills` 时按 v1 确定性 SHA-256 合同计算
+  `localSkillsHash`（排除 `__pycache__`/`.git`/`.DS_Store`/`Thumbs.db`/`*.pyc`/`*.pyo`），
+  发布目录名为 `<12位短SHA>-<8位指纹>`（无启用项时保持 `<12位短SHA>`），以真实只读文件
+  叠加拷贝进快照并在 `.deploy-meta.json` 记录 `commit`、`localSkillsHash` 与 `localSkills`；
+  名称冲突、缺 `SKILL.md`、非法 `targets`/`platforms` 或元数据不匹配均 fail-closed 退出。
   对非链接真实目录的 `<LinkPath>`（默认 `~/.claude/skills`）fail-closed 拒绝覆盖，
   切换联接后调用快照内 `sync_skills.ps1 -Command Sync -Scope All -RepairLinks` 刷新
   四端，并按 `-KeepReleases` 清理更旧快照（永不删除当前活跃版本）；传入历史提交
   `-TargetHead` 即可幂等回退。隔离回归使用 `scripts/test_sync_rules.ps1` 与
   `scripts/test_deploy_skills.ps1`，只使用隔离临时根，不直接拿 live 客户端目录做破坏性验证。
-- Linux 同步器必须读取同一 manifest，保持 `--dry-run`、`doctor`、幂等和显式
-  `--repair-links`，并与 Windows 保持相同的 `--scope` 与 managed-rule 安全语义；只支持
-  Linux，不为未验收的 macOS 暗示兼容性。
-- `sync.local.json` 是 machine-local override，保持 untracked。公共规则与机器私有内容分层，
-  可逐客户端、逐 canonical skill 启停；不整文件同步用户级配置，也不因禁用自动删除链接。
+- Linux 同步器必须读取同一 manifest，保持 `--dry-run`、`doctor`、幂等、显式
+  `--repair-links` 及与 Windows 对称的 `--scope`、仓外配置查找、`local_skills` 校验与
+  managed-rule 安全语义；只支持 Linux，不为未验收的 macOS 暗示兼容性。
+- `sync.local.json` 是 machine-local override，保持 untracked，推荐放仓外
+  `~/.claude/skills-runtime/sync.local.json`（兼容仓内路径）。公共规则与机器私有内容分层，
+  可逐客户端、逐 canonical skill 启停，也可声明本机私有技能 `local_skills`（见
+  `docs/sync-design.md`）；不整文件同步用户级配置，也不因禁用自动删除链接。
 - 修改 skill 时完整读取其 `SKILL.md` 和本次涉及的 references/scripts；删改任何一段前先
   `git blame`（或 `git log -L`）看它是哪笔提交为什么加的——SKILL.md 是 prompt，放不下注释，
   一句话存在的理由只在 commit 正文里；同步更新 README 与相关设计文档，避免平台路径和兼容性

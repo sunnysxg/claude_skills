@@ -9,6 +9,71 @@ $tempBase = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
 $tempRoot = Join-Path $tempBase ("claude-skills-sync-rules-" + [System.Guid]::NewGuid().ToString("N"))
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $testCount = 0
+$psExe = if ($PSVersionTable.PSEdition -eq "Core") { "pwsh" } else { "powershell" }
+
+function Get-NormalizedPath {
+    param([Parameter(Mandatory)][string]$PathValue)
+
+    return [System.IO.Path]::GetFullPath($PathValue).TrimEnd([char[]]@(
+        [System.IO.Path]::DirectorySeparatorChar,
+        [System.IO.Path]::AltDirectorySeparatorChar
+    ))
+}
+
+function Test-SamePath {
+    param(
+        [Parameter(Mandatory)][string]$Left,
+        [Parameter(Mandatory)][string]$Right
+    )
+
+    return [string]::Equals(
+        (Get-NormalizedPath $Left),
+        (Get-NormalizedPath $Right),
+        [System.StringComparison]::OrdinalIgnoreCase
+    )
+}
+
+function Get-LinkTarget {
+    param([Parameter(Mandatory)][string]$PathValue)
+
+    $item = Get-Item -LiteralPath $PathValue -Force -ErrorAction Stop
+    if (-not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        return $null
+    }
+    $rawTarget = @($item.Target) | Select-Object -First 1
+    if (-not $rawTarget) {
+        return $null
+    }
+    if ($rawTarget.StartsWith("\??\")) {
+        $rawTarget = $rawTarget.Substring(4)
+    } elseif ($rawTarget.StartsWith("\\?\")) {
+        $rawTarget = $rawTarget.Substring(4)
+    }
+    return Get-NormalizedPath $rawTarget
+}
+
+function Remove-TreeSafe {
+    param([Parameter(Mandatory)][string]$RootDir)
+
+    if (-not (Test-Path -LiteralPath $RootDir)) {
+        return
+    }
+    $allItems = @(Get-ChildItem -LiteralPath $RootDir -Recurse -Force -ErrorAction SilentlyContinue)
+    foreach ($item in $allItems) {
+        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            try {
+                if ($item.PSIsContainer) {
+                    [System.IO.Directory]::Delete($item.FullName)
+                } else {
+                    [System.IO.File]::Delete($item.FullName)
+                }
+            } catch {
+                # Ignore already removed items.
+            }
+        }
+    }
+    Remove-Item -LiteralPath $RootDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 function Write-Utf8 {
     param(
@@ -39,24 +104,40 @@ function Invoke-SyncRules {
     param(
         [ValidateSet("Sync", "Doctor")][string]$Command,
         [ValidateSet("All", "Skills", "Rules")][string]$Scope = "Rules",
-        [switch]$DryRun
+        [switch]$DryRun,
+        [switch]$RepairLinks,
+        [string]$ScriptPathOverride,
+        [string]$ManifestPathOverride,
+        [string]$LocalConfigPathOverride,
+        [switch]$OmitLocalConfigPath
     )
 
+    $effectiveScript = if ($ScriptPathOverride) { $ScriptPathOverride } else { $syncScript }
     $arguments = @(
         "-NoProfile",
         "-ExecutionPolicy", "Bypass",
-        "-File", $syncScript,
+        "-File", $effectiveScript,
         "-Command", $Command,
-        "-Scope", $Scope,
-        "-ManifestPath", $manifestPath,
-        "-LocalConfigPath", $localConfigPath
+        "-Scope", $Scope
     )
+    if ($ManifestPathOverride) {
+        $arguments += @("-ManifestPath", $ManifestPathOverride)
+    } elseif (-not $ScriptPathOverride) {
+        $arguments += @("-ManifestPath", $manifestPath)
+    }
+    if (-not $OmitLocalConfigPath) {
+        $effectiveLocal = if ($LocalConfigPathOverride) { $LocalConfigPathOverride } else { $localConfigPath }
+        $arguments += @("-LocalConfigPath", $effectiveLocal)
+    }
     if ($DryRun) {
         $arguments += "-DryRun"
     }
+    if ($RepairLinks) {
+        $arguments += "-RepairLinks"
+    }
     $previousErrorAction = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $output = & powershell @arguments 2>&1 | Out-String
+    $output = & $script:psExe @arguments 2>&1 | Out-String
     $exitCode = $LASTEXITCODE
     $ErrorActionPreference = $previousErrorAction
     return [PSCustomObject]@{
@@ -275,11 +356,199 @@ try {
     Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $cursorPath).Hash -eq $unmanagedCursorHash) "unmanaged Cursor file must not be overwritten"
     Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash -eq $blockedCodexHash) "a rule conflict must prevent partial writes to other targets"
 
-    Write-Host "PASS: $testCount assertions"
+    # -------------------------------------------------------------------------
+    # Local skills standalone non-snapshot mode: Cursor/Codex link to external source,
+    # Antigravity skips external local_skill cleanly without injecting invalid rel path.
+    # -------------------------------------------------------------------------
+    $externalLocalSkillDir = Join-Path $tempRoot "external-local-skills\local-one"
+    Write-Utf8 (Join-Path $externalLocalSkillDir "SKILL.md") "---`nname: local-one`ndescription: local`n---`nbody`n"
+
+    $standaloneLocalConfig = Join-Path $tempRoot "standalone-local.json"
+    Write-Utf8 $standaloneLocalConfig (@{
+        machine_id = "test-host"
+        clients = @{
+            cursor = @{ enabled = $true }
+            codex = @{ enabled = $true }
+            antigravity = @{ enabled = $true }
+        }
+        skills = @{}
+        local_skills = @(
+            [ordered]@{
+                name = "local-one"
+                source = "external-local-skills/local-one"
+                platforms = @("windows", "linux")
+                targets = @("cursor", "codex", "antigravity")
+                enabled = $true
+            }
+        )
+    } | ConvertTo-Json -Depth 8)
+
+    # Reset valid skills.json before standalone test
+    if (Test-Path -LiteralPath $agySkillsJsonPath) {
+        Remove-Item -LiteralPath $agySkillsJsonPath -Force
+    }
+    $result = Invoke-SyncRules -Command Sync -Scope Skills -LocalConfigPathOverride $standaloneLocalConfig
+    Assert-True ($result.ExitCode -eq 0) "standalone Sync with external local_skills should succeed: $($result.Output)"
+    Assert-True ($result.Output.Contains("skipped external local_skill 'local-one'")) "standalone Antigravity sync should clearly report skipping external local_skill"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $tempRoot "cursor\skills\local-one")) $externalLocalSkillDir) "Cursor standalone junction should point to external local_skill"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $tempRoot "codex\skills\local-one")) $externalLocalSkillDir) "Codex standalone junction should point to external local_skill"
+    $standaloneAgyObj = Get-Content -LiteralPath $agySkillsJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-True ((@($standaloneAgyObj.entries[0].include_only) -join ",") -ceq "demo-skill") "standalone Antigravity include_only must not include non-existent external local_skill rel path"
+
+    $result = Invoke-SyncRules -Command Doctor -Scope Skills -LocalConfigPathOverride $standaloneLocalConfig
+    Assert-True ($result.ExitCode -eq 0) "standalone Doctor with external local_skills should pass: $($result.Output)"
+
+    # -------------------------------------------------------------------------
+    # Snapshot mode: auto-discover <RuntimeRoot>/sync.local.json without -LocalConfigPath,
+    # overlay local_skills into snapshot source, and replace releases/<12hex> -> <12hex>-<8hex>.
+    # -------------------------------------------------------------------------
+    $snapRuntimeRoot = Join-Path $tempRoot "snap-runtime"
+    $oldPlainRelease = Join-Path $snapRuntimeRoot "releases\111111111111"
+    $newHashedRelease = Join-Path $snapRuntimeRoot "releases\111111111111-deadbeef"
+    New-Item -ItemType Directory -Path (Join-Path $newHashedRelease "scripts") -Force | Out-Null
+    Copy-Item -LiteralPath $syncScript -Destination (Join-Path $newHashedRelease "scripts\sync_skills.ps1")
+    Write-Utf8 (Join-Path $newHashedRelease "demo-skill\SKILL.md") "---`nname: demo-skill`ndescription: demo`n---`n"
+    Write-Utf8 (Join-Path $newHashedRelease "local-one\SKILL.md") "---`nname: local-one`ndescription: snap local`n---`n"
+    Write-Utf8 (Join-Path $newHashedRelease ".deploy-meta.json") (@{
+        commit = "1111111111111111111111111111111111111111"
+        shortCommit = "111111111111"
+        localSkillsHash = "deadbeef00000000000000000000000000000000000000000000000000000000"
+        localSkills = @("local-one")
+    } | ConvertTo-Json -Depth 5)
+
+    $snapCursorSkills = Join-Path $tempRoot "snap-clients\cursor\skills"
+    $snapCodexSkills = Join-Path $tempRoot "snap-clients\codex\skills"
+    $snapAgySkillsJson = Join-Path $tempRoot "snap-clients\antigravity\config\skills.json"
+    $snapManifest = [ordered]@{
+        version = 1
+        supported_platforms = @("windows", "linux")
+        source_root = "."
+        native_clients = [ordered]@{}
+        clients = [ordered]@{
+            cursor = [ordered]@{
+                root = $snapCursorSkills
+                enabled_by_default = $true
+                windows_link_type = "junction"
+                unix_link_type = "symlink"
+            }
+            codex = [ordered]@{
+                root = $snapCodexSkills
+                enabled_by_default = $true
+                windows_link_type = "junction"
+                unix_link_type = "symlink"
+            }
+            antigravity = [ordered]@{
+                root = $snapAgySkillsJson
+                enabled_by_default = $true
+                windows_link_type = "antigravity_skills_json"
+                unix_link_type = "antigravity_skills_json"
+            }
+        }
+        managed_rules = @()
+        skills = @(
+            [ordered]@{
+                name = "demo-skill"
+                source = "demo-skill"
+                platforms = @("windows", "linux")
+                targets = @("cursor", "codex", "antigravity")
+            }
+        )
+        aliases = @()
+    }
+    Write-Utf8 (Join-Path $newHashedRelease "skills.manifest.json") (($snapManifest | ConvertTo-Json -Depth 10) + "`n")
+    Write-Utf8 (Join-Path $snapRuntimeRoot "sync.local.json") (@{
+        machine_id = "snap-host"
+        local_skills = @(
+            [ordered]@{
+                name = "local-one"
+                source = $externalLocalSkillDir
+            }
+        )
+    } | ConvertTo-Json -Depth 6)
+
+    # Seed skills.json with old <12hex> release path + third-party entry
+    Write-Utf8 $snapAgySkillsJson (@{
+        entries = @(
+            [ordered]@{ path = "/other/custom-skills" },
+            [ordered]@{ path = $oldPlainRelease.Replace("\", "/"); include_only = @("demo-skill") }
+        )
+    } | ConvertTo-Json -Depth 6)
+
+    $snapSyncScript = Join-Path $newHashedRelease "scripts\sync_skills.ps1"
+    $result = Invoke-SyncRules -Command Sync -Scope Skills -RepairLinks -ScriptPathOverride $snapSyncScript -OmitLocalConfigPath
+    Assert-True ($result.ExitCode -eq 0) "snapshot Sync without -LocalConfigPath should auto-discover <RuntimeRoot>/sync.local.json and succeed: $($result.Output)"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $snapCursorSkills "local-one")) (Join-Path $newHashedRelease "local-one")) "snapshot Cursor local-one junction must point inside snapshot"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $snapCodexSkills "local-one")) (Join-Path $newHashedRelease "local-one")) "snapshot Codex local-one junction must point inside snapshot"
+
+    $snapAgyObj = Get-Content -LiteralPath $snapAgySkillsJson -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-True (@($snapAgyObj.entries).Count -eq 2) "snapshot skills.json must replace <12hex> with <12hex>-<8hex> in-place"
+    Assert-True ([string]$snapAgyObj.entries[1].path -ceq ($newHashedRelease.Replace("\", "/"))) "snapshot skills.json path must update to <12hex>-<8hex>"
+    Assert-True ((@($snapAgyObj.entries[1].include_only) -join ",") -ceq "demo-skill,local-one") "snapshot skills.json include_only must contain demo-skill and local-one"
+
+    $result = Invoke-SyncRules -Command Doctor -Scope Skills -ScriptPathOverride $snapSyncScript -OmitLocalConfigPath
+    Assert-True ($result.ExitCode -eq 0) "snapshot Doctor without -LocalConfigPath must pass: $($result.Output)"
+
+    # Duplicate <12hex> + <12hex>-<8hex> in skills.json must report DuplicateRepoEntry CONFLICT
+    Write-Utf8 $snapAgySkillsJson (@{
+        entries = @(
+            [ordered]@{ path = $oldPlainRelease.Replace("\", "/"); include_only = @("demo-skill") },
+            [ordered]@{ path = $newHashedRelease.Replace("\", "/"); include_only = @("demo-skill", "local-one") }
+        )
+    } | ConvertTo-Json -Depth 6)
+    $dupSnapHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $snapAgySkillsJson).Hash
+    $result = Invoke-SyncRules -Command Sync -Scope Skills -ScriptPathOverride $snapSyncScript -OmitLocalConfigPath
+    Assert-True ($result.ExitCode -eq 1) "duplicate <12hex> + <12hex>-<8hex> entries in skills.json must fail-closed"
+    Assert-True ($result.Output.Contains("CONFLICT")) "duplicate release entries must print CONFLICT"
+    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $snapAgySkillsJson).Hash -eq $dupSnapHash) "duplicate release entries must not overwrite skills.json"
+
+    # -------------------------------------------------------------------------
+    # Fail-closed local_skills validation in sync_skills.ps1
+    # -------------------------------------------------------------------------
+    $badSyncPublicDup = Join-Path $tempRoot "bad-public-dup.json"
+    Write-Utf8 $badSyncPublicDup (@{
+        local_skills = @([ordered]@{ name = "demo-skill"; source = $externalLocalSkillDir })
+    } | ConvertTo-Json -Depth 6)
+    $result = Invoke-SyncRules -Command Doctor -Scope Skills -LocalConfigPathOverride $badSyncPublicDup
+    Assert-True ($result.ExitCode -ne 0) "sync_skills must fail-closed when local_skills collides with public manifest skill"
+
+    $badSyncInternalDup = Join-Path $tempRoot "bad-internal-dup.json"
+    Write-Utf8 $badSyncInternalDup (@{
+        local_skills = @(
+            [ordered]@{ name = "local-one"; source = $externalLocalSkillDir },
+            [ordered]@{ name = "local-one"; source = $externalLocalSkillDir }
+        )
+    } | ConvertTo-Json -Depth 6)
+    $result = Invoke-SyncRules -Command Doctor -Scope Skills -LocalConfigPathOverride $badSyncInternalDup
+    Assert-True ($result.ExitCode -ne 0) "sync_skills must fail-closed on duplicate local_skills names"
+
+    $emptySkillDir = Join-Path $tempRoot "empty-local-skill"
+    New-Item -ItemType Directory -Path $emptySkillDir -Force | Out-Null
+    $badSyncNoSkillMd = Join-Path $tempRoot "bad-no-skill-md.json"
+    Write-Utf8 $badSyncNoSkillMd (@{
+        local_skills = @([ordered]@{ name = "empty-local"; source = $emptySkillDir })
+    } | ConvertTo-Json -Depth 6)
+    $result = Invoke-SyncRules -Command Doctor -Scope Skills -LocalConfigPathOverride $badSyncNoSkillMd
+    Assert-True ($result.ExitCode -ne 0) "sync_skills must fail-closed when local_skill is missing SKILL.md"
+
+    $badSyncTarget = Join-Path $tempRoot "bad-target.json"
+    Write-Utf8 $badSyncTarget (@{
+        local_skills = @([ordered]@{ name = "local-one"; source = $externalLocalSkillDir; targets = @("bogus-client") })
+    } | ConvertTo-Json -Depth 6)
+    $result = Invoke-SyncRules -Command Doctor -Scope Skills -LocalConfigPathOverride $badSyncTarget
+    Assert-True ($result.ExitCode -ne 0) "sync_skills must fail-closed on undeclared target client in local_skills"
+
+    $badSyncPlatform = Join-Path $tempRoot "bad-platform.json"
+    Write-Utf8 $badSyncPlatform (@{
+        local_skills = @([ordered]@{ name = "local-one"; source = $externalLocalSkillDir; platforms = @("macos") })
+    } | ConvertTo-Json -Depth 6)
+    $result = Invoke-SyncRules -Command Doctor -Scope Skills -LocalConfigPathOverride $badSyncPlatform
+    Assert-True ($result.ExitCode -ne 0) "sync_skills must fail-closed on unsupported platform in local_skills"
+
+    Write-Host "PASS: $testCount assertions ($psExe $($PSVersionTable.PSVersion))"
 } finally {
     $resolvedTempRoot = [System.IO.Path]::GetFullPath($tempRoot)
     if ($resolvedTempRoot.StartsWith($tempBase, [System.StringComparison]::OrdinalIgnoreCase) -and
         [System.IO.Path]::GetFileName($resolvedTempRoot).StartsWith("claude-skills-sync-rules-")) {
-        Remove-Item -LiteralPath $resolvedTempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-TreeSafe -RootDir $resolvedTempRoot
     }
 }

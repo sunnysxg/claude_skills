@@ -8,7 +8,7 @@ OpenCode 如何共享公共 skills，同时保留每台机器的认证、网络�
 | 层 | 解决的问题 | 是否进本仓库 |
 |---|---|---|
 | Git 公共层 | skills、manifest、跨平台规则、同步/检查脚本 | 是 |
-| machine override | `machine_id`、客户端/skill 启用状态、非默认安装根 | 否，使用 `sync.local.json` |
+| machine override | `machine_id`、客户端/skill 启用状态、非默认安装根、本机私有技能 `local_skills` | 否，使用仓外 `~/.claude/skills-runtime/sync.local.json`（兼容仓内 `sync.local.json`） |
 | Remote Control | 支持的客户端与指定 host 配对，进入该 host 的项目和 task | 否，逐设备配对 |
 | SSH host | 跨机 filesystem/shell、远端项目、跨 host handoff | 否，使用本机 SSH 配置和密钥 |
 | Computer Use | 在实际执行 GUI 的 host 上控制本机应用 | 否，权限与 allowlist 均为 machine-local |
@@ -85,17 +85,25 @@ todo_hub 的派发和投递指令更新，技能正文提供[建卡入口](../ta
 
 ## 3. Windows 使用方法
 
-需要覆盖 manifest 默认值的 Windows 机器，才创建不入 Git 的 override：
+需要覆盖 manifest 默认值或声明本机私有技能的 Windows 机器，可创建不入 Git 的 override（推荐放在
+仓外 `~/.claude/skills-runtime/sync.local.json`，避免受管主检出写守卫阻断；仍向后兼容仓内
+`sync.local.json`）：
 
 ```powershell
-Copy-Item sync.local.example.json sync.local.json
+Copy-Item sync.local.example.json ~/.claude/skills-runtime/sync.local.json
 ```
 
-可把 `machine_id` 改成稳定、易识别且不含凭据的名称，例如 `home-win`、`cloud-win`；也可
-覆盖客户端安装根、关闭客户端或逐项关闭 skill。完全采用 manifest 默认值时无需创建该文件，
-脚本会使用归一化 hostname。
+未显式传入 `-LocalConfigPath` 时的查找顺序：
 
-可以只在某台机器关闭一个 canonical skill：
+- `scripts/deploy_skills.ps1`：① `<RuntimeRoot>/sync.local.json` → ② `<RepoRoot>/sync.local.json`。
+- `scripts/sync_skills.ps1`：① 若当前运行在（或经联接指向）`<RuntimeRoot>/releases/<releaseId>`
+  内，先看上两级 `<RuntimeRoot>/sync.local.json` → ② `<RepoRoot>/sync.local.json` → ③ 回退
+  `~/.claude/skills-runtime/sync.local.json`（仅在存在且未处于其他隔离 `<RuntimeRoot>` 时采用）。
+  因此直接执行 `~/.claude/skills/scripts/sync_skills.ps1 -Command Doctor` 不传参也能读到仓外配置。
+
+可把 `machine_id` 改成稳定、易识别且不含凭据的名称，例如 `home-win`、`cloud-win`；也可
+覆盖客户端安装根、关闭客户端、逐项关闭 skill，或通过 `local_skills` 声明包含本机私有路径的
+私有技能（如 `vault-ops`、`sera-ops`）：
 
 ```json
 {
@@ -103,11 +111,31 @@ Copy-Item sync.local.example.json sync.local.json
     "mmd-explain": {
       "enabled": false
     }
-  }
+  },
+  "local_skills": [
+    {
+      "name": "vault-ops",
+      "source": "~/.claude/local-skills/vault-ops",
+      "platforms": ["windows", "linux"],
+      "targets": ["cursor", "codex", "antigravity"],
+      "enabled": true
+    }
+  ]
 }
 ```
 
-同步器先按当前平台过滤 manifest，再应用本机 override。若未来为某个 canonical skill 临时
+`local_skills` 字段与 fail-closed 约束：
+
+- `name` 须满足 `^[a-z0-9][a-z0-9-]{0,63}$`；`source` 支持 `~/` 便携路径、绝对路径或相对
+  `sync.local.json` 所在目录的相对路径。
+- 省略默认值：`platforms` 默认 `["windows", "linux"]`；`targets` 默认
+  `["cursor", "codex", "antigravity"]`；`enabled` 默认 `true`。同样遵守 `skills.<name>.enabled`
+  的逐项开关。
+- **fail-closed 校验**：`local_skills` 内部重名、与公开 `skills.manifest.json` 的 skill 或
+  alias 重名、与 `git archive` 顶层目录/文件冲突、`source` 目录不存在或缺少 `SKILL.md`、
+  声明未在 manifest 定义的 `targets` 或不支持的 `platforms`，一律直接报错退出，不静默跳过或覆盖。
+
+同步器先按当前平台过滤 manifest 与 `local_skills`，再应用本机 override。若未来为某个 canonical skill 临时
 增加 alias，关闭 canonical 时 alias 也同时停止管理。同步器没有 prune 行为，所以不会删除
 此前已存在的链接。
 
@@ -130,18 +158,46 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy_skills.ps1 -T
 ```
 
 `deploy_skills.ps1` 按 `-TargetHead`（未传时优先读 `CODEX_TASKBOARD_DEPLOY_TARGET_HEAD`，
-仍空则取 `HEAD`）通过 `git archive` 导出不含 `.git` 的干净文件树，写入 `.deploy-meta.json`
-并递归加只读属性后原子移入 `<RuntimeRoot>/releases/<12位短SHA>`（默认
-`~/.claude/skills-runtime`）。随后安全切换 `<LinkPath>`（默认 `~/.claude/skills`）目录联接
-（遇到普通真实目录或文件 fail-closed 报错，不覆盖），并调用新快照内的
-`sync_skills.ps1 -Command Sync -Scope All -RepairLinks`（显式传入外部 `sync.local.json`
-与 `-LegacySourcePaths`）把四端全部切到新快照；`Get-AntigravitySkillsJsonPlan` 会自动识别
-同 `releases/<hex>` 下的历史快照条目与 `-LegacySourcePaths` 原地替换，匹配多条时仍报
-`DuplicateRepoEntry` 冲突不覆盖。最后清理超出 `-KeepReleases`（默认 5）的最旧版本且永不
-删除当前活跃版本；旧目录被占用时仅输出告警，不使部署失败。隔离回归运行：
+仍空则取 `HEAD`）通过 `git archive` 导出不含 `.git` 的干净文件树；若存在当前平台匹配且启用的
+`local_skills`，则按 **v1 确定性内容指纹合同**计算 `localSkillsHash`（与下游
+`todo_hub/scripts/ensure_claude_skills_deploy.mjs` 逐字节一致）：
+
+1. 按 `name` 做 ASCII 字典序升序（`StringComparison.Ordinal`）；无启用项时 `localSkillsHash = null`、
+   `localSkills = []`，发布目录名保持 `<12位小写短SHA>`。
+2. 递归遍历各私有技能 `source` 下所有常规文件，跳过任意目录段或文件名（忽略大小写）为
+   `__pycache__`、`.git`、`.DS_Store`、`Thumbs.db` 以及扩展名为 `.pyc` / `.pyo` 的条目。
+3. 相对路径统一用 POSIX `/` 并在每个技能内按 `StringComparison.Ordinal` 升序排列，向单个 SHA-256
+   增量哈希器依次喂入 UTF-8 `"<skillName>\0<relPath>\0<fileByteLength>\0"` + 原始文件字节 + `"\n"`，
+   取 64 位小写 hex 为 `localSkillsHash`，发布目录名为 `<12位小写短SHA>-<localSkillsHash前8位>`。
+4. 在 `Set-TreeReadOnly` 之前将启用的 `local_skills` 拷贝为 `$stagingDir\<name>` 下的**真实目录与
+   真实文件**（禁止联接/软链，排除上述构建/系统垃圾文件），写入 `.deploy-meta.json`（含 `commit`、
+   `shortCommit`、`localSkillsHash`、`localSkills`、`deployedAt`、`sourceRepo`），整棵树加 `ReadOnly`
+   后原子移入 `<RuntimeRoot>/releases/<releaseId>`；复用已有发布目录时同时校验 `commit` 与
+   `localSkillsHash`（不匹配则 fail-closed 报错）。
+
+随后安全切换 `<LinkPath>`（默认 `~/.claude/skills`）目录联接（遇到普通真实目录或文件
+fail-closed 报错，不覆盖），并调用新快照内的 `sync_skills.ps1 -Command Sync -Scope All -RepairLinks`
+把四端全部切到新快照：
+
+- **快照态感知**：`sync_skills.ps1` 读取 `$sourceRoot\.deploy-meta.json`；若某 `local_skill` 已
+  叠加进快照且 `$sourceRoot\<name>\SKILL.md` 存在，其源路径自动指向快照内真实目录——Cursor 与
+  Codex 获得指向快照的受管联接（`-RepairLinks` 可将旧手工源码仓联接平滑切到快照），Antigravity
+  的 `~/.gemini/config/skills.json` 保持**单条**指向当前快照路径的条目，其 `include_only` 自动包含
+  所有启用的公开技能与按 ASCII 序附加的 `local_skills`。
+- **非快照独立态**：直接对源码仓跑 `sync_skills.ps1` 且 `local_skills` 指向仓外目录时，Cursor 与
+  Codex 按 `source` 建联接，Antigravity 跳过仓外项并输出清晰提示（不把不存在的相对路径写入
+  `include_only`）。
+- **跨格式原地替换**：`Get-ReleasesRootFromSource`、`Test-AntigravityRepoEntryMatch` 与
+  `Get-ReleaseEntries` 均识别 `^[0-9a-fA-F]{7,40}(?:-[0-9a-fA-F]{8})?$`，支持 `<12位短SHA>` 与
+  `<12位短SHA>-<8位指纹>` 之间无缝原地替换与旧版清理；匹配多条时仍报 `DuplicateRepoEntry`
+  冲突不覆盖。
+
+最后清理超出 `-KeepReleases`（默认 5）的最旧版本且永不删除当前活跃版本；旧目录被占用时仅输出
+告警，不使部署失败。隔离回归（建议在 Windows PowerShell 5.1 与 PowerShell 7 下均运行）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_deploy_skills.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
 ```
 
 安全规则：
@@ -160,18 +216,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_deploy_skills.p
 
 ## 4. Linux 使用方法
 
-Linux 使用与 Windows 相同的 manifest 和 machine-local override：
+Linux 使用与 Windows 相同的 manifest、仓外 `sync.local.json` 查找顺序与 `local_skills` 声明：
 
 ```bash
-cp sync.local.example.json sync.local.json
+cp sync.local.example.json ~/.claude/skills-runtime/sync.local.json
 bash scripts/sync_skills.sh sync --dry-run
 bash scripts/sync_skills.sh sync
 bash scripts/sync_skills.sh doctor
 ```
 
-依赖 Bash、`jq` 与 GNU `realpath`。默认处理 Cursor 和 Codex 官方根；可以用
+依赖 Bash、`jq` 与 GNU `realpath`。默认处理 Cursor、Codex 与 Antigravity；可以用
 `--client cursor` 等参数缩小客户端范围，用 `--scope skills` / `--scope rules` 缩小操作
-类型。安全语义与 Windows 一致：
+类型。`local_skills` 声明读取、冲突校验（重名、缺 `SKILL.md`、非法 `targets`/`platforms`）
+与快照态感知均与 Windows 对称。安全语义与 Windows 一致：
 
 - 普通文件和真实目录永不覆盖。
 - 正确 symlink 重复执行不变。
@@ -314,8 +371,8 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 | COMMON → Cursor user file rule | 生成专用 alwaysApply `.mdc`，不接管其他规则 | Windows 27 项隔离断言与 vmcc Doctor 通过；新 Cursor task 待行为验收 |
 | COMMON → Codex managed block | 更新公共区块且保留机器私有区块 | Windows 27 项隔离断言、vmcc Doctor 与重复 Sync 通过 |
 | COMMON → Antigravity managed_include | 在 `~/.gemini/AGENTS.md` 维护单行 `@[...](~/.claude/skills/global/COMMON.md)`，块外保留本机规则，运行时实时内联 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机内联验收通过；Linux 待实机复验 |
-| Antigravity skills.json 清单 | 维护 `~/.gemini/config/skills.json` 本仓 `include_only`，保留其他条目，畸形 JSON 或重复本仓条目报冲突；跨版本快照原地替换路径 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机验证通过；2026-11-26 新增 `session-log`；2026-12-16 扩展 `releases/<hex>` 与 `-LegacySourcePaths` 原地替换及 `DuplicateRepoEntry` 冲突保护，PS 5.1/7 隔离回归通过，Linux 待实机复验 |
-| Windows 只读版本快照部署与回退 | `deploy_skills.ps1` 导出不含 `.git` 的只读快照、fail-closed 切换 `~/.claude/skills` 联接、自动刷新四端、按 `-KeepReleases` 清理旧版并支持按 `-TargetHead` 幂等回退 | 2026-12-16 Windows PowerShell 5.1 与 PowerShell 7 隔离回归（`scripts/test_deploy_skills.ps1`）全项通过；本机首次切换与看板 `deployCommand` 接入由下游 `todo-hub` 子卡执行 |
+| Antigravity skills.json 清单 | 维护 `~/.gemini/config/skills.json` 本仓 `include_only`（含已叠加的 `local_skills`），保留其他条目，畸形 JSON 或重复本仓条目报冲突；跨版本快照原地替换路径 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机验证通过；2026-11-26 新增 `session-log`；2026-12-16 扩展 `releases/<hex>` 与 `-LegacySourcePaths` 原地替换及 `DuplicateRepoEntry` 冲突保护；2026-12-18 扩展 `releases/<hex>-<8hex>` 与 `local_skills` 纳管及仓外配置自动发现，PS 5.1/7 隔离回归通过，Linux 待实机复验 |
+| Windows 只读版本快照部署与回退 | `deploy_skills.ps1` 导出不含 `.git` 的只读快照、支持仓外 `<RuntimeRoot>/sync.local.json` 与 `local_skills` 真实只读叠加及 v1 确定性 SHA-256 指纹命名、fail-closed 切换 `~/.claude/skills` 联接、自动刷新四端、按 `-KeepReleases` 清理旧版并支持按 `-TargetHead` 幂等回退 | 2026-12-16 初版 PS 5.1/7 隔离回归通过；2026-12-18 补齐 `local_skills` 叠加、v1 指纹跨语言对齐与仓外配置查找，Windows PowerShell 5.1 与 PowerShell 7 隔离回归（`scripts/test_deploy_skills.ps1`、`scripts/test_sync_rules.ps1`）全项通过；下游 `ensure_claude_skills_deploy.mjs` 对齐与实机迁移由父卡 TODOHUB-1085 接续 |
 | 同 task 跨 host session upsert | task ID 不变，记录 host history，私有传输后更新同一文件 | 需先定传输层 |
 | 两个 agent 并行 | 独立 worktree/branch，不共写 checkout | 流程约束 |
 

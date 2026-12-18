@@ -22,14 +22,6 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
-if (-not $ManifestPath) {
-    $ManifestPath = Join-Path $repoRoot "skills.manifest.json"
-}
-if (-not $LocalConfigPath) {
-    $LocalConfigPath = Join-Path $repoRoot "sync.local.json"
-}
-
 function Expand-PortablePath {
     param(
         [Parameter(Mandatory)]
@@ -372,7 +364,7 @@ function Get-ReleasesRootFromSource {
         return $null
     }
     $parentLeaf = Split-Path -Leaf $parent
-    if ($parentLeaf -ieq "releases" -and $leaf -match "^[0-9a-fA-F]{7,40}$") {
+    if ($parentLeaf -ieq "releases" -and $leaf -match "^[0-9a-fA-F]{7,40}(?:-[0-9a-fA-F]{8})?$") {
         return Get-NormalizedPath $parent
     }
     return $null
@@ -393,7 +385,7 @@ function Test-AntigravityRepoEntryMatch {
         $entryLeaf = Split-Path -Leaf $EntryPath
         $entryParent = Split-Path -Parent $EntryPath
         if ($entryParent -and (Test-SamePath $entryParent $ReleasesRoot) -and
-            ($entryLeaf -match "^[0-9a-fA-F]{7,40}$")) {
+            ($entryLeaf -match "^[0-9a-fA-F]{7,40}(?:-[0-9a-fA-F]{8})?$")) {
             return $true
         }
     }
@@ -633,6 +625,64 @@ function Write-Utf8FileAtomic {
     }
 }
 
+$repoRoot = Get-NormalizedPath (Join-Path $PSScriptRoot "..")
+for ($hop = 0; $hop -lt 5; $hop += 1) {
+    $repoRootItem = Get-Item -LiteralPath $repoRoot -Force -ErrorAction SilentlyContinue
+    if ($null -eq $repoRootItem) {
+        break
+    }
+    $repoRootTarget = Get-LinkTarget $repoRootItem
+    if (-not $repoRootTarget -or (Test-SamePath $repoRootTarget $repoRoot)) {
+        break
+    }
+    $repoRoot = $repoRootTarget
+}
+
+if (-not $ManifestPath) {
+    $ManifestPath = Join-Path $repoRoot "skills.manifest.json"
+}
+
+$explicitLocalConfig = $PSBoundParameters.ContainsKey("LocalConfigPath") -and $LocalConfigPath -and $LocalConfigPath.Trim()
+$resolvedLocalConfigPath = $null
+if ($explicitLocalConfig) {
+    $candidateLocalConfig = Get-NormalizedPath (Expand-PortablePath -PathValue $LocalConfigPath.Trim() -BasePath $repoRoot)
+    if (-not (Test-Path -LiteralPath $candidateLocalConfig -PathType Leaf)) {
+        throw "Specified LocalConfigPath does not exist: $candidateLocalConfig"
+    }
+    $resolvedLocalConfigPath = $candidateLocalConfig
+} else {
+    $defaultRuntimeRoot = Get-NormalizedPath (Expand-PortablePath -PathValue "~/.claude/skills-runtime" -BasePath $repoRoot)
+    $releasesRootFromRepo = Get-ReleasesRootFromSource $repoRoot
+    if ($releasesRootFromRepo) {
+        $inferredRuntimeRoot = Get-NormalizedPath (Split-Path -Parent $releasesRootFromRepo)
+        $runtimeLocalConfig = Get-NormalizedPath (Join-Path $inferredRuntimeRoot "sync.local.json")
+        if (Test-Path -LiteralPath $runtimeLocalConfig -PathType Leaf) {
+            $resolvedLocalConfigPath = $runtimeLocalConfig
+        }
+    }
+    if (-not $resolvedLocalConfigPath) {
+        $repoLocalConfig = Get-NormalizedPath (Join-Path $repoRoot "sync.local.json")
+        if (Test-Path -LiteralPath $repoLocalConfig -PathType Leaf) {
+            $resolvedLocalConfigPath = $repoLocalConfig
+        }
+    }
+    if (-not $resolvedLocalConfigPath) {
+        $isForeignRuntimeRoot = $false
+        if ($releasesRootFromRepo) {
+            $inferredRuntimeRoot = Get-NormalizedPath (Split-Path -Parent $releasesRootFromRepo)
+            if (-not (Test-SamePath $inferredRuntimeRoot $defaultRuntimeRoot)) {
+                $isForeignRuntimeRoot = $true
+            }
+        }
+        if (-not $isForeignRuntimeRoot) {
+            $fallbackLocalConfig = Get-NormalizedPath (Join-Path $defaultRuntimeRoot "sync.local.json")
+            if (Test-Path -LiteralPath $fallbackLocalConfig -PathType Leaf) {
+                $resolvedLocalConfigPath = $fallbackLocalConfig
+            }
+        }
+    }
+}
+
 if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
     throw "Manifest not found: $ManifestPath"
 }
@@ -647,8 +697,15 @@ if (@($manifest.supported_platforms) -notcontains "windows") {
 $platformName = "windows"
 
 $localConfig = $null
-if (Test-Path -LiteralPath $LocalConfigPath -PathType Leaf) {
-    $localConfig = Get-Content -LiteralPath $LocalConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($resolvedLocalConfigPath) {
+    try {
+        $localConfig = [System.IO.File]::ReadAllText($resolvedLocalConfigPath) | ConvertFrom-Json
+    } catch {
+        throw "Local config is not valid JSON: $resolvedLocalConfigPath ($($_.Exception.Message))"
+    }
+    if ($null -eq $localConfig -or ($localConfig -is [System.Array]) -or ($localConfig -is [string]) -or ($localConfig -is [ValueType])) {
+        throw "Local config root must be a JSON object: $resolvedLocalConfigPath"
+    }
 }
 
 $machineIdSource = [Environment]::MachineName
@@ -780,6 +837,7 @@ foreach ($skill in @($manifest.skills)) {
             SourcePath = $sourcePath
             Targets = @($skill.targets)
             Kind = "skill"
+            InsideSourceRoot = $true
         }
     }
 }
@@ -812,6 +870,136 @@ foreach ($alias in @($manifest.aliases)) {
             SourcePath = $sourcePath
             Targets = @($alias.targets)
             Kind = "alias"
+            InsideSourceRoot = $true
+        }
+    }
+}
+
+$snapshotLocalSkills = @{}
+$deployMetaPath = Join-Path $sourceRoot ".deploy-meta.json"
+if (Test-Path -LiteralPath $deployMetaPath -PathType Leaf) {
+    try {
+        $deployMeta = [System.IO.File]::ReadAllText($deployMetaPath) | ConvertFrom-Json
+    } catch {
+        throw "Snapshot .deploy-meta.json is malformed: $deployMetaPath"
+    }
+    $metaLocalSkills = Get-ObjectProperty $deployMeta "localSkills"
+    if ($null -ne $metaLocalSkills) {
+        foreach ($metaSkillName in @($metaLocalSkills)) {
+            if ($null -ne $metaSkillName -and [string]$metaSkillName) {
+                $snapshotLocalSkills[[string]$metaSkillName] = $true
+            }
+        }
+    }
+}
+
+if ($localConfig) {
+    $localSkillsProp = $localConfig.PSObject.Properties["local_skills"]
+    if ($null -ne $localSkillsProp -and $null -ne $localSkillsProp.Value) {
+        if (-not ($localSkillsProp.Value -is [System.Array])) {
+            throw "local_skills in $resolvedLocalConfigPath must be a JSON array"
+        }
+        $localConfigDir = Split-Path -Parent $resolvedLocalConfigPath
+        $normalizedSourceRootForLocal = Get-NormalizedPath $sourceRoot
+        $sourceRootPrefixForLocal = $normalizedSourceRootForLocal + [System.IO.Path]::DirectorySeparatorChar
+        $orderedLocalEntries = New-Object "System.Collections.Generic.SortedDictionary[string, object]" ([System.StringComparer]::Ordinal)
+
+        foreach ($localEntry in $localSkillsProp.Value) {
+            if ($null -eq $localEntry -or ($localEntry -is [System.Array]) -or ($localEntry -is [string]) -or ($localEntry -is [ValueType])) {
+                throw "Each item in local_skills must be a JSON object"
+            }
+            $name = [string](Get-ObjectProperty $localEntry "name")
+            if ($name -notmatch "^[a-z0-9][a-z0-9-]{0,63}$") {
+                throw "Invalid local skill name: $name"
+            }
+            if ($seenNames.ContainsKey($name)) {
+                throw "Duplicate local skill name or conflict with public manifest: $name"
+            }
+            $seenNames[$name] = $true
+            $canonicalSkillNames[$name] = $true
+
+            $rawSource = [string](Get-ObjectProperty $localEntry "source")
+            if (-not $rawSource -or -not $rawSource.Trim()) {
+                throw "Local skill must declare a non-empty source: $name"
+            }
+
+            $platformsProp = $localEntry.PSObject.Properties["platforms"]
+            if ($null -eq $platformsProp -or $null -eq $platformsProp.Value) {
+                $entryPlatforms = @("windows", "linux")
+            } else {
+                if (-not ($platformsProp.Value -is [System.Array]) -or $platformsProp.Value.Count -eq 0) {
+                    throw "Local skill platforms must be a non-empty array: $name"
+                }
+                $entryPlatforms = @($platformsProp.Value | ForEach-Object { [string]$_ })
+            }
+            foreach ($p in $entryPlatforms) {
+                if (@($manifest.supported_platforms) -notcontains $p) {
+                    throw "Local skill declares an unsupported platform: $name -> $p"
+                }
+            }
+
+            $targetsProp = $localEntry.PSObject.Properties["targets"]
+            if ($null -eq $targetsProp -or $null -eq $targetsProp.Value) {
+                $entryTargets = @("cursor", "codex", "antigravity")
+            } else {
+                if (-not ($targetsProp.Value -is [System.Array])) {
+                    throw "Local skill targets must be an array: $name"
+                }
+                $entryTargets = @($targetsProp.Value | ForEach-Object { [string]$_ })
+            }
+            foreach ($t in $entryTargets) {
+                if ($clientNames -notcontains $t) {
+                    throw "Local skill declares an undeclared target client: $name -> $t"
+                }
+            }
+
+            $enabledProp = $localEntry.PSObject.Properties["enabled"]
+            if ($null -eq $enabledProp -or $null -eq $enabledProp.Value) {
+                $entryEnabled = $true
+            } elseif ($enabledProp.Value -is [bool]) {
+                $entryEnabled = [bool]$enabledProp.Value
+            } else {
+                throw "Local skill enabled must be a boolean: $name"
+            }
+
+            if (($entryPlatforms -contains $platformName) -and $entryEnabled -and (Test-LocalSkillEnabled $name)) {
+                $snapshotSkillDir = Get-NormalizedPath (Join-Path $sourceRoot $name)
+                if ($snapshotLocalSkills.ContainsKey($name) -and
+                    (Test-Path -LiteralPath (Join-Path $snapshotSkillDir "SKILL.md") -PathType Leaf)) {
+                    $effectiveSourcePath = $snapshotSkillDir
+                    $effectiveRelPath = $name
+                    $insideSourceRoot = $true
+                } else {
+                    $expandedLocalSource = Get-NormalizedPath (Expand-PortablePath -PathValue $rawSource.Trim() -BasePath $localConfigDir)
+                    if (-not (Test-Path -LiteralPath $expandedLocalSource -PathType Container)) {
+                        throw "Local skill source directory not found: $name ($expandedLocalSource)"
+                    }
+                    if (-not (Test-Path -LiteralPath (Join-Path $expandedLocalSource "SKILL.md") -PathType Leaf)) {
+                        throw "Local skill is missing SKILL.md: $name ($expandedLocalSource)"
+                    }
+                    $effectiveSourcePath = $expandedLocalSource
+                    if ($effectiveSourcePath.StartsWith($sourceRootPrefixForLocal, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $effectiveRelPath = $effectiveSourcePath.Substring($sourceRootPrefixForLocal.Length).Replace("\", "/")
+                        $insideSourceRoot = $true
+                    } else {
+                        $effectiveRelPath = $null
+                        $insideSourceRoot = $false
+                    }
+                }
+
+                $orderedLocalEntries[$name] = [PSCustomObject]@{
+                    Name = $name
+                    SourceRelPath = $effectiveRelPath
+                    SourcePath = $effectiveSourcePath
+                    Targets = $entryTargets
+                    Kind = "local_skill"
+                    InsideSourceRoot = $insideSourceRoot
+                }
+            }
+        }
+
+        foreach ($entry in $orderedLocalEntries.Values) {
+            $declaredEntries += $entry
         }
     }
 }
@@ -829,6 +1017,7 @@ if ($localConfig) {
 
 $operations = @()
 $skillManifestPlans = @()
+$antigravityExternalNotes = @()
 if ($manageSkills) {
 foreach ($clientName in $selectedClients) {
     $definition = Get-ObjectProperty $manifest.clients $clientName
@@ -858,6 +1047,10 @@ foreach ($clientName in $selectedClients) {
         $clientSkillRelPaths = @()
         foreach ($entry in $declaredEntries) {
             if ($entry.Targets -notcontains $clientName) {
+                continue
+            }
+            if (-not $entry.InsideSourceRoot -or -not $entry.SourceRelPath) {
+                $antigravityExternalNotes += "[$clientName] skipped external local_skill '$($entry.Name)' outside source_root ($($entry.SourcePath)); deploy via deploy_skills.ps1 to include it in the read-only snapshot"
                 continue
             }
             if ($clientSkillRelPaths -notcontains $entry.SourceRelPath) {
@@ -971,7 +1164,7 @@ Write-Host "scope: $Scope"
 Write-Host "clients: $($selectedClients -join ', ')"
 Write-Host "manifest: $ManifestPath"
 if ($localConfig) {
-    Write-Host "local override: $LocalConfigPath"
+    Write-Host "local override: $resolvedLocalConfigPath"
 } else {
     Write-Host "local override: not configured (using hostname and manifest defaults)"
 }
@@ -1080,6 +1273,10 @@ foreach ($operation in $operations) {
 
     Write-Host "$prefix CONFLICT: target is a regular file or real directory; it will not be overwritten" -ForegroundColor Red
     $conflicts += 1
+}
+
+foreach ($note in $antigravityExternalNotes) {
+    Write-Host $note -ForegroundColor Yellow
 }
 
 $manifestIndex = 0

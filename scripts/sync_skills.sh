@@ -8,6 +8,7 @@ repair_links=false
 scope="all"
 manifest_path=""
 local_config_path=""
+local_config_explicit=false
 declare -a requested_clients=()
 
 usage() {
@@ -75,6 +76,7 @@ while (($#)); do
     --local-config)
       require_value "$1" "${2:-}"
       local_config_path="$2"
+      local_config_explicit=true
       shift 2
       ;;
     -h|--help)
@@ -105,21 +107,6 @@ command -v realpath >/dev/null 2>&1 || die "realpath is required"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(realpath -m -- "$script_dir/..")"
 manifest_path="${manifest_path:-$repo_root/skills.manifest.json}"
-local_config_path="${local_config_path:-$repo_root/sync.local.json}"
-
-[[ -f "$manifest_path" ]] || die "manifest not found: $manifest_path"
-jq -e . "$manifest_path" >/dev/null || die "manifest is not valid JSON: $manifest_path"
-[[ "$(jq -r '.version // empty' "$manifest_path")" == "1" ]] ||
-  die "unsupported manifest version"
-jq -e '.supported_platforms | index("linux") != null' "$manifest_path" >/dev/null ||
-  die "manifest does not declare Linux support"
-
-local_json="{}"
-if [[ -f "$local_config_path" ]]; then
-  jq -e . "$local_config_path" >/dev/null ||
-    die "local config is not valid JSON: $local_config_path"
-  local_json="$(<"$local_config_path")"
-fi
 
 expand_path() {
   local value="$1"
@@ -139,6 +126,61 @@ expand_path() {
   esac
   realpath -m -- "$value"
 }
+
+get_releases_root_from_source() {
+  local src="$1"
+  local leaf parent parent_leaf
+  leaf="$(basename -- "$src")"
+  parent="$(dirname -- "$src")"
+  parent_leaf="$(basename -- "$parent")"
+  if [[ "$parent_leaf" == "releases" && "$leaf" =~ ^[0-9a-fA-F]{7,40}(-[0-9a-fA-F]{8})?$ ]]; then
+    printf '%s\n' "$parent"
+  fi
+}
+
+if $local_config_explicit; then
+  local_config_path="$(expand_path "$local_config_path" "$repo_root")"
+  [[ -f "$local_config_path" ]] || die "specified local config does not exist: $local_config_path"
+else
+  local_config_path=""
+  default_runtime_root="$(expand_path "~/.claude/skills-runtime" "$repo_root")"
+  releases_root_from_repo="$(get_releases_root_from_source "$repo_root")"
+  if [[ -n "$releases_root_from_repo" ]]; then
+    inferred_runtime_root="$(dirname -- "$releases_root_from_repo")"
+    if [[ -f "$inferred_runtime_root/sync.local.json" ]]; then
+      local_config_path="$inferred_runtime_root/sync.local.json"
+    fi
+  fi
+  if [[ -z "$local_config_path" && -f "$repo_root/sync.local.json" ]]; then
+    local_config_path="$repo_root/sync.local.json"
+  fi
+  if [[ -z "$local_config_path" ]]; then
+    is_foreign_runtime_root=false
+    if [[ -n "$releases_root_from_repo" ]]; then
+      inferred_runtime_root="$(dirname -- "$releases_root_from_repo")"
+      if [[ "$inferred_runtime_root" != "$default_runtime_root" ]]; then
+        is_foreign_runtime_root=true
+      fi
+    fi
+    if ! $is_foreign_runtime_root && [[ -f "$default_runtime_root/sync.local.json" ]]; then
+      local_config_path="$default_runtime_root/sync.local.json"
+    fi
+  fi
+fi
+
+[[ -f "$manifest_path" ]] || die "manifest not found: $manifest_path"
+jq -e . "$manifest_path" >/dev/null || die "manifest is not valid JSON: $manifest_path"
+[[ "$(jq -r '.version // empty' "$manifest_path")" == "1" ]] ||
+  die "unsupported manifest version"
+jq -e '.supported_platforms | index("linux") != null' "$manifest_path" >/dev/null ||
+  die "manifest does not declare Linux support"
+
+local_json="{}"
+if [[ -n "$local_config_path" && -f "$local_config_path" ]]; then
+  jq -e 'type == "object"' "$local_config_path" >/dev/null ||
+    die "local config must be a valid JSON object: $local_config_path"
+  local_json="$(<"$local_config_path")"
+fi
 
 assert_safe_client_root() {
   local client_root="$1"
@@ -447,16 +489,27 @@ inspect_and_render_antigravity_skills_json() {
     return
   fi
 
-  local target_dir
+  local target_dir releases_root
   target_dir="$(dirname -- "$target_path")"
+  releases_root="$(get_releases_root_from_source "$source_root_path")"
   local match_count=0
   local match_index=-1
   local idx=0
   while IFS= read -r entry_path; do
     if [[ -n "$entry_path" ]]; then
-      local resolved_entry
+      local resolved_entry matched=false
       resolved_entry="$(expand_path "$entry_path" "$target_dir")"
       if [[ "$resolved_entry" == "$source_root_path" ]]; then
+        matched=true
+      elif [[ -n "$releases_root" ]]; then
+        local entry_parent entry_leaf
+        entry_parent="$(dirname -- "$resolved_entry")"
+        entry_leaf="$(basename -- "$resolved_entry")"
+        if [[ "$entry_parent" == "$releases_root" && "$entry_leaf" =~ ^[0-9a-fA-F]{7,40}(-[0-9a-fA-F]{8})?$ ]]; then
+          matched=true
+        fi
+      fi
+      if $matched; then
         match_count=$((match_count + 1))
         match_index=$idx
       fi
@@ -465,7 +518,7 @@ inspect_and_render_antigravity_skills_json() {
   done < <(jq -r '(.entries // [])[] | if type == "object" and (.path | type == "string") then .path else "" end' "$target_path")
 
   if ((match_count > 1)); then
-    printf 'Malformed\n'
+    printf 'DuplicateRepoEntry\n'
     return
   fi
 
@@ -541,6 +594,7 @@ declare -a op_targets=()
 declare -a manifest_op_clients=()
 declare -a manifest_op_targets=()
 declare -a manifest_op_includes=()
+declare -a antigravity_external_notes=()
 
 if $manage_skills; then
 for client in "${selected_clients[@]}"; do
@@ -554,6 +608,7 @@ declare -a entry_rel_sources=()
 declare -a entry_sources=()
 declare -a entry_targets=()
 declare -a entry_kinds=()
+declare -a entry_inside_source_root=()
 declare -A seen_names=()
 declare -A canonical_skill_names=()
 
@@ -603,6 +658,7 @@ while IFS=$'\t' read -r name source targets platforms kind override_key; do
   entry_sources+=("$source_path")
   entry_targets+=("$targets")
   entry_kinds+=("$kind")
+  entry_inside_source_root+=("true")
 done < <(
   jq -r '
     (
@@ -627,6 +683,119 @@ done < <(
     @tsv
   ' "$manifest_path"
 )
+
+declare -A snapshot_local_skills=()
+if [[ -f "$source_root/.deploy-meta.json" ]]; then
+  jq -e 'type == "object"' "$source_root/.deploy-meta.json" >/dev/null ||
+    die "snapshot .deploy-meta.json is malformed: $source_root/.deploy-meta.json"
+  while IFS= read -r meta_skill_name; do
+    [[ -n "$meta_skill_name" ]] && snapshot_local_skills["$meta_skill_name"]=1
+  done < <(jq -r '(.localSkills // [])[] | select(type == "string")' "$source_root/.deploy-meta.json")
+fi
+
+jq -e '(.local_skills == null) or (.local_skills | type == "array")' <<<"$local_json" >/dev/null ||
+  die "local_skills in local config must be a JSON array"
+
+if [[ "$(jq -r '(.local_skills // []) | length' <<<"$local_json")" -gt 0 ]]; then
+  local_config_dir="$(dirname -- "$local_config_path")"
+  declare -a pending_local_rows=()
+  local_skill_count="$(jq -r '.local_skills | length' <<<"$local_json")"
+  for ((ls_idx = 0; ls_idx < local_skill_count; ls_idx += 1)); do
+    jq -e --argjson i "$ls_idx" '.local_skills[$i] | type == "object"' <<<"$local_json" >/dev/null ||
+      die "each item in local_skills must be a JSON object"
+
+    name="$(jq -r --argjson i "$ls_idx" 'if (.local_skills[$i].name | type) == "string" then .local_skills[$i].name else "" end' <<<"$local_json")"
+    [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] || die "invalid local skill name: $name"
+    [[ -z "${seen_names[$name]+x}" ]] || die "duplicate local skill name or conflict with public manifest: $name"
+    seen_names["$name"]=1
+    canonical_skill_names["$name"]=1
+
+    raw_source="$(jq -r --argjson i "$ls_idx" 'if (.local_skills[$i].source | type) == "string" then .local_skills[$i].source else "" end' <<<"$local_json")"
+    [[ -n "${raw_source//[[:space:]]/}" ]] || die "local skill must declare a non-empty source: $name"
+
+    jq -e --argjson i "$ls_idx" '
+      (.local_skills[$i].platforms == null) or
+      ((.local_skills[$i].platforms | type == "array") and (.local_skills[$i].platforms | length > 0) and all(.local_skills[$i].platforms[]; type == "string"))
+    ' <<<"$local_json" >/dev/null ||
+      die "local skill platforms must be a non-empty array of strings: $name"
+
+    platforms="$(jq -r --argjson i "$ls_idx" '(.local_skills[$i].platforms // ["windows", "linux"]) | join(",")' <<<"$local_json")"
+    platform_selected=false
+    IFS=',' read -r -a platform_values <<<"$platforms"
+    for platform in "${platform_values[@]}"; do
+      jq -e --arg platform "$platform" \
+        '.supported_platforms | index($platform) != null' "$manifest_path" >/dev/null ||
+        die "local skill declares an unsupported platform: $name -> $platform"
+      [[ "$platform" == "$platform_name" ]] && platform_selected=true
+    done
+
+    jq -e --argjson i "$ls_idx" '
+      (.local_skills[$i].targets == null) or
+      ((.local_skills[$i].targets | type == "array") and all(.local_skills[$i].targets[]; type == "string"))
+    ' <<<"$local_json" >/dev/null ||
+      die "local skill targets must be an array of strings: $name"
+
+    targets="$(jq -r --argjson i "$ls_idx" '(.local_skills[$i].targets // ["cursor", "codex", "antigravity"]) | join(",")' <<<"$local_json")"
+    if [[ -n "$targets" ]]; then
+      IFS=',' read -r -a target_values <<<"$targets"
+      for target_client in "${target_values[@]}"; do
+        printf '%s\n' "${manifest_clients[@]}" | grep -Fxq -- "$target_client" ||
+          die "local skill declares an undeclared target client: $name -> $target_client"
+      done
+    fi
+
+    jq -e --argjson i "$ls_idx" '
+      (.local_skills[$i].enabled == null) or (.local_skills[$i].enabled | type == "boolean")
+    ' <<<"$local_json" >/dev/null ||
+      die "local skill enabled must be a boolean: $name"
+
+    entry_enabled="$(jq -r --argjson i "$ls_idx" 'if .local_skills[$i].enabled == null then true else .local_skills[$i].enabled end' <<<"$local_json")"
+    override_enabled="$(
+      jq -r \
+        --arg skill "$name" \
+        --argjson local "$local_json" \
+        'if $local.skills[$skill].enabled == null
+         then true
+         else $local.skills[$skill].enabled
+         end' \
+        "$manifest_path"
+    )"
+
+    $platform_selected || continue
+    [[ "$entry_enabled" == "true" && "$override_enabled" == "true" ]] || continue
+
+    if [[ -n "${snapshot_local_skills[$name]+x}" && -f "$source_root/$name/SKILL.md" ]]; then
+      effective_source_path="$source_root/$name"
+      effective_rel="$name"
+      inside_source_root="true"
+    else
+      expanded_local_source="$(expand_path "$raw_source" "$local_config_dir")"
+      [[ -d "$expanded_local_source" ]] || die "local skill source directory not found: $name -> $expanded_local_source"
+      [[ -f "$expanded_local_source/SKILL.md" ]] || die "local skill is missing SKILL.md: $name -> $expanded_local_source"
+      effective_source_path="$expanded_local_source"
+      if [[ "$effective_source_path" == "$source_root/"* ]]; then
+        effective_rel="${effective_source_path#"$source_root/"}"
+        inside_source_root="true"
+      else
+        effective_rel=""
+        inside_source_root="false"
+      fi
+    fi
+
+    pending_local_rows+=("${name}"$'\x1f'"${effective_rel}"$'\x1f'"${effective_source_path}"$'\x1f'"${targets}"$'\x1f'"${inside_source_root}")
+  done
+
+  if ((${#pending_local_rows[@]})); then
+    while IFS=$'\x1f' read -r l_name l_rel l_src l_targets l_inside; do
+      entry_names+=("$l_name")
+      entry_rel_sources+=("$l_rel")
+      entry_sources+=("$l_src")
+      entry_targets+=("$l_targets")
+      entry_kinds+=("local_skill")
+      entry_inside_source_root+=("$l_inside")
+    done < <(printf '%s\n' "${pending_local_rows[@]}" | LC_ALL=C sort -t $'\x1f' -k1,1)
+  fi
+fi
 
 while IFS= read -r local_skill; do
   [[ -z "$local_skill" ]] && continue
@@ -661,6 +830,10 @@ for client in "${selected_clients[@]}"; do
         fi
       done
       $selected || continue
+      if [[ "${entry_inside_source_root[$index]}" != "true" || -z "${entry_rel_sources[$index]}" ]]; then
+        antigravity_external_notes+=("[$client] skipped external local_skill '${entry_names[$index]}' outside source_root (${entry_sources[$index]})")
+        continue
+      fi
       rel="${entry_rel_sources[$index]}"
       already=false
       for existing_rel in "${client_rel_paths[@]}"; do
@@ -799,7 +972,7 @@ echo "command: $command_name"
 echo "scope: $scope"
 echo "clients: ${selected_clients[*]}"
 echo "manifest: $manifest_path"
-if [[ -f "$local_config_path" ]]; then
+if [[ -n "$local_config_path" && -f "$local_config_path" ]]; then
   echo "local override: $local_config_path"
 else
   echo "local override: not configured (using hostname and manifest defaults)"
@@ -932,6 +1105,10 @@ for index in "${!op_names[@]}"; do
 
   echo "$prefix CONFLICT: target is a regular file or real directory; it will not be overwritten" >&2
   conflicts=$((conflicts + 1))
+done
+
+for note in "${antigravity_external_notes[@]}"; do
+  echo "$note"
 done
 
 for index in "${!manifest_op_clients[@]}"; do

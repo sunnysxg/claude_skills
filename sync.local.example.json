@@ -15,5 +15,14 @@
     "mmd-explain": {
       "enabled": true
     }
-  }
+  },
+  "local_skills": [
+    {
+      "name": "vault-ops",
+      "source": "~/.claude/local-skills/vault-ops",
+      "platforms": ["windows", "linux"],
+      "targets": ["cursor", "codex", "antigravity"],
+      "enabled": true
+    }
+  ]
 }

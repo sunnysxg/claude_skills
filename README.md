@@ -40,9 +40,11 @@
 - 仓库 clone 到 `~/.claude/skills`（Claude Code 直接读取，OpenCode 也扫描该目录）。
 - 安装集合由 [skills.manifest.json](skills.manifest.json) 声明，包括每个 skill 的目标客户端与
   支持平台；同步器不再扫描所有目录猜测 skill。
-- `sync.local.json` 是可选且不入 Git 的 machine override。只有需要稳定自定义 `machine_id`、
-  改安装根、关闭某个客户端或关闭某项 skill 时，才复制 `sync.local.example.json`；完全采用
-  manifest 默认值时无需创建。关闭只停止管理该入口，不自动删除已有链接。
+- `sync.local.json` 是可选且不入 Git 的 machine override，推荐放仓外
+  `~/.claude/skills-runtime/sync.local.json`（优先于仓内 `sync.local.json`）。需要稳定自定义
+  `machine_id`、改安装根、关闭某个客户端/skill，或声明本机私有技能（`local_skills`）时，可参考
+  [sync.local.example.json](sync.local.example.json)；完全采用 manifest 默认值时无需创建。
+  关闭只停止管理该入口，不自动删除已有链接。
 - Windows 只读版本快照部署（将源码主检出与运行态解耦）：
 
   ```powershell
@@ -54,11 +56,17 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy_skills.ps1 -TargetHead <commit-sha>
   ```
 
-  脚本用 `git archive` 导出不含 `.git` 的不可变只读快照到 `~/.claude/skills-runtime/releases/<12位短SHA>`，
-  安全切换 `~/.claude/skills` 目录联接（若目标为普通真实目录则 fail-closed 报错，不覆盖），
-  随后调用新快照内的 `sync_skills.ps1 -Command Sync -Scope All -RepairLinks`（自动带上源仓
-  `sync.local.json` 并原地更新 `~/.gemini/config/skills.json` 的版本路径），最后按
-  `-KeepReleases`（默认 5）清理更旧快照且永不删除当前活跃版本。
+  脚本用 `git archive` 导出不含 `.git` 的不可变只读快照到 `~/.claude/skills-runtime/releases/<releaseId>`：
+  无启用 `local_skills` 时 `<releaseId>` 为 `<12位短SHA>`；若配置了启用的 `local_skills`，则按
+  v1 确定性 SHA-256 合同计算内容指纹并命名为 `<12位短SHA>-<8位指纹>`，将私有技能以真实只读文件
+  叠加拷贝进快照（跳过 `__pycache__`/`.git`/`.DS_Store`/`Thumbs.db`/`*.pyc`/`*.pyo`），并在
+  `.deploy-meta.json` 写入 `commit`、`localSkillsHash` 与 `localSkills`。随后安全切换
+  `~/.claude/skills` 目录联接（若目标为普通真实目录则 fail-closed 报错，不覆盖），调用新快照内的
+  `sync_skills.ps1 -Command Sync -Scope All -RepairLinks`（自动带上本机 `sync.local.json`，
+  将 Cursor/Codex 联接和 `~/.gemini/config/skills.json` 的单条 `include_only` 原地更新到新快照、
+  纳入已叠加的私有技能），最后按 `-KeepReleases`（默认 5）清理更旧快照且永不删除当前活跃版本。
+  部署后直接运行 `~/.claude/skills/scripts/sync_skills.ps1 -Command Doctor` 不传参也能自动找到
+  `~/.claude/skills-runtime/sync.local.json` 并完成四端自检。
 - Windows 上也可直接对当前目录预览、同步或检查 Cursor、Codex 与 Antigravity：
 
   ```powershell
@@ -84,7 +92,8 @@
   ```
 
   该脚本需要 Bash、`jq` 和 GNU `realpath`，默认同时同步 skill 与全局规则；可用
-  `--scope skills` / `--scope rules` 单独处理。它按 manifest 为 Cursor 与 Codex 逐 skill
+  `--scope skills` / `--scope rules` 单独处理。它与 Windows 保持对称的仓外 `sync.local.json`
+  查找顺序及 `local_skills` 声明与冲突校验，按 manifest 为 Cursor 与 Codex 逐 skill
   创建符号链接（`~/.cursor/skills/` 和 `~/.agents/skills/` 下已有的真实目录视为客户端专属
   内容，不会被覆盖或删除），为 Antigravity 维护 `~/.gemini/config/skills.json` 中的本仓
   条目。旧命令 `scripts/sync_cursor_skills.sh` 仍保留，作为只处理 Cursor 的兼容入口。

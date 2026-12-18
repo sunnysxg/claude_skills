@@ -377,7 +377,7 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 | SSH host | key + 最小权限账户 + VPN/mesh；无公开 app-server listener | 人工验收 |
 | Windows Computer Use | 在执行 host 前台运行，保持解锁；allowlist 不跨机 | 人工验收 |
 | Git 敏感边界 | auth、私钥、`config.toml`、allowlist、Clash 运行期文件不入库 | 已设计，需 CI 检查 |
-| `ETHOS.md` 确定性编译与字节门禁 | `compile_ethos.py` 从主库母本编译 `global/ETHOS.md`、保留 `[[编号]]` 索引、验证 CRLF + Antigravity 标记块 `< 24,000` UTF-8 字节与 `--check` | 2026-12-18 实测第八稿 `23,171` 字节，四端零截断；单测与主库 `--check` 全绿 |
+| `ETHOS.md` 确定性编译与字节门禁 | `compile_ethos.py` 从主库母本编译 `global/ETHOS.md`、保留 `[[编号]]` 索引、验证 CRLF + Antigravity 标记块 `< 24,000` UTF-8 字节与 `--check` | 2026-12-18 实测最新定稿 `23,935 / 24,000` 字节（第八稿首发 `23,171` 字节），四端零截断；单测与主库 `--check` 全绿 |
 | ETHOS → Claude adapter | 相对 `@ETHOS.md` 导入只加载一份正文 | 已实现；上线后复验 |
 | ETHOS → Cursor user file rule | 生成专用 alwaysApply `claude-skills-ethos.mdc`，并安全清理旧受管 `claude-skills-common.mdc`（未受管同名文件不动） | Windows PS 5.1/7 隔离回归通过；上线后复验 |
 | ETHOS → Codex managed block | 更新 `global-ethos` 公共区块（旧 `global-common` 单段合法区块原地升级）且保留机器私有区块 | Windows PS 5.1/7 隔离回归通过；上线后复验 |

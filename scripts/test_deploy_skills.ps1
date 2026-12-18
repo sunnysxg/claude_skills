@@ -183,9 +183,10 @@ try {
     $legacyCursorRulePath = Join-Path $clientsRoot "cursor\rules\claude-skills-common.mdc"
     $codexSkillsDir = Join-Path $clientsRoot "codex\skills"
     $codexRulePath = Join-Path $clientsRoot "codex\AGENTS.md"
-    $agyRulePath = Join-Path $clientsRoot "antigravity\AGENTS.md"
+    $agyRulesDir = Join-Path $clientsRoot "antigravity\config\rules"
+    $agyShard1Path = Join-Path $agyRulesDir "claude-skills-ethos-01.md"
+    $legacyAgyRulePath = Join-Path $clientsRoot "antigravity\AGENTS.md"
     $agySkillsJsonPath = Join-Path $clientsRoot "antigravity\config\skills.json"
-    $agyIncludeLine = "@[Global Ethos]($($linkPath.Replace('\', '/'))/global/ETHOS.md)"
 
     $cjkRuleA = "- " + [char]0x7248 + [char]0x672C + "A" + [char]0x89C4 + [char]0x5219
     $cjkRuleB = "- " + [char]0x7248 + [char]0x672C + "B" + [char]0x65B0 + [char]0x89C4 + [char]0x5219
@@ -254,9 +255,11 @@ try {
                         },
                         [ordered]@{
                             client = "antigravity"
-                            path = $agyRulePath
-                            mode = "managed_include"
-                            include_line = $agyIncludeLine
+                            path = $agyRulesDir
+                            file_prefix = "claude-skills-ethos"
+                            max_shard_bytes = 18000
+                            legacy_block_paths = @($legacyAgyRulePath)
+                            mode = "antigravity_rules_dir"
                         }
                     )
                 }
@@ -353,10 +356,10 @@ try {
         )
     }
     Write-Utf8 $agySkillsJsonPath (($initialSkillsJson | ConvertTo-Json -Depth 6) + "`n")
-    # Seed legacy global-common rule artifacts to verify deploy_skills upgrades them in-place with zero residue.
+    # Seed legacy global-common rule artifacts to verify deploy_skills upgrades/decouples them with zero residue.
     Write-Utf8 $legacyCursorRulePath "---`nalwaysApply: true`n---`n<!-- BEGIN claude_skills:global-common -->`nold common`n<!-- END claude_skills:global-common -->`n"
     Write-Utf8 $codexRulePath "local codex header`n`n<!-- BEGIN claude_skills:global-common -->`nold common`n<!-- END claude_skills:global-common -->`n"
-    Write-Utf8 $agyRulePath "local agy header`n`n<!-- BEGIN claude_skills:global-common -->`n@[Global Common Rules](~/.claude/skills/global/COMMON.md)`n<!-- END claude_skills:global-common -->`n"
+    Write-Utf8 $legacyAgyRulePath "local agy header`n`n<!-- BEGIN claude_skills:global-common -->`n@[Global Common Rules](~/.claude/skills/global/COMMON.md)`n<!-- END claude_skills:global-common -->`n"
 
     $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
         "-RuntimeRoot", $runtimeRoot,
@@ -396,10 +399,12 @@ try {
 
     Assert-True (-not (Test-Path -LiteralPath $legacyCursorRulePath)) "deploy_skills must clean legacy managed claude-skills-common.mdc"
     $codexTextA = [System.IO.File]::ReadAllText($codexRulePath)
-    $agyTextA = [System.IO.File]::ReadAllText($agyRulePath)
+    $legacyAgyTextA = [System.IO.File]::ReadAllText($legacyAgyRulePath)
+    $agyShardTextA = [System.IO.File]::ReadAllText($agyShard1Path)
     Assert-True (([System.IO.File]::ReadAllText($cursorRulePath)).Contains($cjkRuleA)) "Cursor rule must reflect commit A ETHOS.md"
     Assert-True ($codexTextA.Contains($cjkRuleA) -and $codexTextA.Contains("local codex header") -and (-not $codexTextA.Contains("global-common"))) "Codex rule must upgrade global-common -> global-ethos in-place preserving local header"
-    Assert-True ($agyTextA.Contains($agyIncludeLine) -and $agyTextA.Contains("local agy header") -and (-not $agyTextA.Contains("global-common"))) "Antigravity rule must upgrade global-common -> global-ethos in-place preserving local header"
+    Assert-True ($legacyAgyTextA.Contains("local agy header") -and (-not $legacyAgyTextA.Contains("claude_skills:"))) "Antigravity legacy AGENTS.md must have managed block stripped while preserving local header"
+    Assert-True ($agyShardTextA.Contains("trigger: always_on") -and $agyShardTextA.Contains($cjkRuleA)) "Antigravity modular rule shard must contain always_on frontmatter and commit A ETHOS.md"
 
     $skillsJsonA = [System.IO.File]::ReadAllText($agySkillsJsonPath) | ConvertFrom-Json
     Assert-True (@($skillsJsonA.inherits).Count -eq 1) "skills.json must preserve top-level inherits"
@@ -459,6 +464,7 @@ try {
     Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $codexSkillsDir "second-skill")) (Join-Path $releaseB "second-skill")) "Codex second-skill must point to release B"
     Assert-True (([System.IO.File]::ReadAllText($cursorRulePath)).Contains($cjkRuleB)) "Cursor rule must update to commit B"
     Assert-True (([System.IO.File]::ReadAllText($codexRulePath)).Contains($cjkRuleB)) "Codex rule must update to commit B"
+    Assert-True (([System.IO.File]::ReadAllText($agyShard1Path)).Contains($cjkRuleB)) "Antigravity modular rule shard must update to commit B"
 
     $skillsJsonB = [System.IO.File]::ReadAllText($agySkillsJsonPath) | ConvertFrom-Json
     Assert-True (@($skillsJsonB.entries).Count -eq 2) "skills.json must still have exactly 2 entries after A -> B"
@@ -487,6 +493,7 @@ try {
     Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $codexSkillsDir "demo-skill")) (Join-Path $releaseA "demo-skill")) "Codex demo-skill must roll back to release A"
     Assert-True (([System.IO.File]::ReadAllText($cursorRulePath)).Contains($cjkRuleA)) "Cursor rule must roll back to commit A"
     Assert-True (([System.IO.File]::ReadAllText($codexRulePath)).Contains($cjkRuleA)) "Codex rule must roll back to commit A"
+    Assert-True (([System.IO.File]::ReadAllText($agyShard1Path)).Contains($cjkRuleA)) "Antigravity modular rule shard must roll back to commit A"
 
     $skillsJsonRollback = [System.IO.File]::ReadAllText($agySkillsJsonPath) | ConvertFrom-Json
     Assert-True (@($skillsJsonRollback.entries).Count -eq 2) "skills.json must still have exactly 2 entries after rollback"

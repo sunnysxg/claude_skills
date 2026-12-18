@@ -79,13 +79,14 @@ Codex 默认只查 `AGENTS.md` / `AGENTS.override.md`；只有本机 `config.tom
 
 | 用途 | 路径 |
 |---|---|
-| 全局指令（App / CLI / IDE 共通） | `~/.gemini/AGENTS.md`（同步器以 `managed_include` 维护单行 `@[Global Ethos](~/.claude/skills/global/ETHOS.md)`，块外保留本机事实） |
+| 全局公共规则（App / CLI / IDE 共通） | `~/.gemini/config/rules/claude-skills-ethos-*.md`（同步器以 `antigravity_rules_dir` 模式按 `## ` 节切分生成带 `trigger: always_on` 的模块规则，每片 `< 24,000` 字节） |
+| 全局本机私有指令 | `~/.gemini/AGENTS.md`（同步器升级时自动剥离历史受管标记块，100% 留给本机私有事实，无本机内容则不落空文件） |
 | 项目级指令 | 项目根及祖先目录至 `.git` 根的 `AGENTS.md` / `GEMINI.md`、`.agents/rules/*.md` |
 | 全局 Skills 目录与清单 | `~/.gemini/config/skills/<name>/SKILL.md` 与 `~/.gemini/config/skills.json`（同步器通过 `skills.json` 的 `include_only` 条目指向 `~/.claude/skills`，不建 Windows junction） |
 | 项目级 Skills | `.agents/skills/<name>/SKILL.md` |
 | CLI 配置与会话转写 | `~/.gemini/antigravity-cli/settings.json`、`~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` |
 
-Antigravity 的 `AGENTS.md` 支持 `@[label](path)` 实时内联（单文件展开上限 24 KB，全局 `always_on` 规则共享 20,000 token 预算）。CLI 中改动 skills 后可用 `/skills reload` 刷新。
+Antigravity 对单个规则文件设 24,000 UTF-8 字节硬上限（展开 `@[label](path)` 后计，YAML frontmatter 不计入该上限），所有激活的全局与 `always_on` 规则共享 20,000 token 总预算。CLI 中改动 skills 后可用 `/skills reload` 刷新。
 
 ## OpenClaw
 

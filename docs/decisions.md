@@ -310,7 +310,7 @@ CLAUDE.md 只保留相对导入与可见守卫两行」，否「双份维护」�
 
 ## 2026-11-25 Antigravity 接入采用 `managed_include` 单行内联与 `skills.json` 清单发现
 
-状态：现行
+状态：部分现行；其中「`~/.gemini/AGENTS.md` 用 `managed_include` 单行内联全局规则」已被〈2026-12-18 Antigravity 全局规则迁至 config/rules 按节分片，与机器私有 AGENTS.md 物理分家〉取代；「skills 由 `Sync`/`Doctor` 维护 `~/.gemini/config/skills.json` 中指向本仓的 `include_only` 条目」仍现行。
 
 在「把 Antigravity 纳入 `claude_skills` 统一同步器，同时避免像 Codex 那样因拷贝正文而漂移、且兼容 Windows 实测约束」的场景下，面对「直接复用 `managed_block` 拷贝全文与逐 skill junction」的默认惯性，选「① `~/.gemini/AGENTS.md` 用 `managed_include` 标记块写入单行 `@[Global Common Rules](~/.claude/skills/global/COMMON.md)`，由 `Sync`/`Doctor` 管入口、由客户端运行时实时内联；② skills 由 `Sync`/`Doctor` 维护 `~/.gemini/config/skills.json` 中指向本仓的 `include_only` 条目（先挂除 `session-log` 外的 16 个 skill）」，否「`managed_block` 拷贝 11 KB 全文」「不进同步器、每台机器手工建 `~/.gemini/AGENTS.md`」「沿用逐 skill Windows junction 挂到 `~/.gemini/config/skills/`」，以达「新机器一次 `Sync`/`Doctor` 配齐、日常改 `COMMON.md` 永不漂移、Windows/Linux 零复制零权限依赖」，接受「同步器多维护 `managed_include` 与 `antigravity_skills_json` 两种轻量模式；`skills.json` 在各机写入解析后的绝对路径；Linux 侧对称实现待 Linux host 实机复验」。
 
@@ -401,3 +401,16 @@ brain 目录修改时间选最近会话」「用执行归档的时间补缺」�
 - 人工复制控制 24,000 字节：纯靠自律终会再次超限被静默截断（第六稿已实撞 `<truncated 640 bytes>`），挂进 `compile_ethos.py` 确定性脚本与 `--check` 门禁才能永久兜住。
 
 出处：CLAUDESKILLS-84（第八稿拍板）、CLAUDESKILLS-91（实施与全链路升级）；前置远端兼容 TODOHUB-1086。
+
+## 2026-12-18 Antigravity 全局规则迁至 config/rules 按节分片，与机器私有 AGENTS.md 物理分家
+
+状态：现行
+
+在「无影 `wuying` 的 `~/.gemini/AGENTS.md` 在受管块外存有 3,025 字节 `cpu005` 本机事实，与 `global/ETHOS.md`（23,849 CRLF 字节）同处一文件展开达近 27 KB 触发 Antigravity 单文件 24,000 字节硬截断，且本机 SeraCC 单文件余量也仅剩 65 字节（再写二十多个汉字即撞门禁）」的场景下，面对「既要彻底消除多机单文件截断与 65 字节悬崖、零丢失保留无影 `cpu005` 本机规则，又不拆碎仓内唯一事实源 `global/ETHOS.md`」的顾虑，选「利用 Antigravity App/CLI/IDE 三端共通的 `~/.gemini/config/rules/*.md` 模块规则槽位（`antigravity_rules_dir` 模式）：同步器按二级标题 `## ` 边界确定性将 `global/ETHOS.md` 切分为 `claude-skills-ethos-01.md`、`02.md`…（带 `trigger: always_on`、默认单分片打包上限 18,000 字节，共享 20,000 token 总规则预算），并通过 `legacy_block_paths` 从 `~/.gemini/AGENTS.md` 自动剥离历史受管块（保留 `cpu005` 等本机内容，纯受管空壳则删除），`compile_ethos.py` 门禁同步改为校验分片后每片 `< 24,000` 字节与总体积 `< 48,000` 字节」，否「仅把单行 `@[Global Ethos](...)` 挪到 `config/rules/claude-skills-ethos.md` 单文件」「在仓内 `global/` 提交多份切分后的规则文件供 `@[label](path)` 引用」「让公共 Ethos 继续占住 `~/.gemini/AGENTS.md` 而把无影 `cpu005` 本机事实迁走」，以达「公共 Ethos 与各机 `~/.gemini/AGENTS.md` 彻底物理分家、每片单文件余量从 65 字节扩至 7.8 KB–16.2 KB 且未来扩写自动增减分片、仓内仍只维护唯一一份 `global/ETHOS.md`」，接受「非快照独立 Git 检出（如无影）在 `git pull` 更新 `ETHOS.md` 后需与 Cursor/Codex 一样运行一次 `sync_skills` 刷新分片（由 `Doctor` 门禁巡检；本机 SeraCC 由 `deploy_skills.ps1` 自动执行 `Sync -Scope All` 零人工介入）」。
+
+否决理由：
+- 仅挪到 `config/rules/claude-skills-ethos.md` 单文件 `@[label](path)`：虽然解了无影 `cpu005` 的 3 KB 叠加，但 Antigravity 的 `@[label](path)` 只能整文件内联，单文件仍卡在 `23,849 / 24,000` 字节，主库母本多写两句仍会撞墙，违背 `Insanely Great` 靠结构消解整类问题的要求。
+- 在仓内 `global/` 提交多份切分副本：为了迁就单一客户端的 24 KB 单文件限制而在 Git 仓内双写或拆碎 `global/ETHOS.md`，既破坏 Claude/Cursor/Codex/Aster 共用的单一事实源，又制造仓内重复文本（违反 `Less is More` 与 2026-12-17 决策）。
+- 把无影 `cpu005` 迁出 `~/.gemini/AGENTS.md`：反客为主——`~/.gemini/AGENTS.md`（`user_global`）本来就是每台机器手写本机私有指令的最自然位置，受管工具理应像 Cursor 的 `claude-skills-ethos.mdc` 一样退居专用受管文件，不侵占用户的 `AGENTS.md`。
+
+出处：CLAUDESKILLS-95（`agy 1.5.32` 实机验证 `~/.gemini/config/rules/*.md` 跨目录发现、YAML frontmatter 剥离计字节与多文件按字典序全文内联零截断）。

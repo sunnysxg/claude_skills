@@ -98,11 +98,41 @@ class TestCompileEthos(unittest.TestCase):
             out.write_text(written + "\nextra\n", encoding="utf-8")
             self.assertEqual(compile_ethos.main(["--input", str(src), "--output", str(out), "--check"]), 1)
 
-            # Byte gate fails when limit exceeded
+            # Byte gate fails when single-section limit or total limit is exceeded
             self.assertEqual(
                 compile_ethos.main(["--input", str(src), "--output", str(out), "--max-antigravity-bytes", "100"]),
                 1,
             )
+            self.assertEqual(
+                compile_ethos.main(["--input", str(src), "--output", str(out), "--max-total-bytes", "100"]),
+                1,
+            )
+
+    def test_shard_antigravity_sections_allows_growth_beyond_single_24kb_file(self) -> None:
+        sec_text = "这是一段用于测试多文件按二级标题自动切分的规则正文内容。\n" * 60  # ~4.7 KB UTF-8 per section
+        multi_sec_vault = (
+            "# 内容\n\n"
+            + "\n".join(f"## 章节 {idx}\n\n{sec_text}" for idx in range(1, 7))
+            + "\n# 感想\n\n略。\n"
+        )
+        compiled = compile_ethos.compile_ethos_markdown(multi_sec_vault)
+        # Total compiled exceeds 24,000 bytes (~29 KB), yet shards cleanly under 18,000 / 24,000 bytes each
+        self.assertGreater(len(compiled.encode("utf-8")), 26_000)
+        shards = compile_ethos.shard_antigravity_sections(compiled, max_shard_bytes=18_000, hard_limit_bytes=24_000)
+        self.assertGreaterEqual(len(shards), 2)
+        for shard in shards:
+            self.assertLess(compile_ethos.measure_antigravity_block_bytes(shard), 18_000)
+        # Verify fenced `## ` inside code block is never treated as a split boundary
+        fenced_md = "# Title\n\n```markdown\n## Not A Heading\n```\n\n## Real Heading\n\nBody\n"
+        secs = compile_ethos.split_markdown_h2_sections(fenced_md)
+        self.assertEqual(len(secs), 2)
+        self.assertIn("## Not A Heading", secs[0])
+        self.assertTrue(secs[1].startswith("## Real Heading"))
+
+        # Verify pathological single section >= 24,000 bytes fails closed
+        huge_single_sec = "# Title\n\n## Oversized Section\n\n" + ("超长单节无二级标题切分点。" * 900)
+        with self.assertRaises(ValueError):
+            compile_ethos.shard_antigravity_sections(huge_single_sec, max_shard_bytes=18_000, hard_limit_bytes=24_000)
 
 
 if __name__ == "__main__":

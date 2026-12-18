@@ -14,8 +14,11 @@ from pathlib import Path
 DEFAULT_VAULT_PATH = "1-Zettelkasten/2201-4 Ethos.md"
 DEFAULT_OUTPUT_REL = Path("global") / "ETHOS.md"
 ANTIGRAVITY_BYTE_LIMIT = 24_000
-ANTIGRAVITY_BEGIN_MARKER = "<!-- BEGIN claude_skills:global-ethos -->"
-ANTIGRAVITY_END_MARKER = "<!-- END claude_skills:global-ethos -->"
+ANTIGRAVITY_DEFAULT_MAX_SHARD_BYTES = 18_000
+DEFAULT_TOTAL_BYTE_LIMIT = 48_000
+ANTIGRAVITY_RULE_NAME = "global-ethos"
+ANTIGRAVITY_BEGIN_MARKER = f"<!-- BEGIN claude_skills:{ANTIGRAVITY_RULE_NAME} -->"
+ANTIGRAVITY_END_MARKER = f"<!-- END claude_skills:{ANTIGRAVITY_RULE_NAME} -->"
 
 COMPILED_HEADER = "# Ethos（全局合伙人宪章）"
 
@@ -194,15 +197,100 @@ def compile_ethos_markdown(vault_markdown: str) -> str:
     return f"{COMPILED_HEADER}\n\n{transformed}\n\n{MECHANICAL_CONVENTIONS}\n"
 
 
-def measure_antigravity_expanded_bytes(compiled_lf: str) -> int:
-    """Measure UTF-8 bytes after CRLF expansion inside Antigravity managed_include block."""
-    crlf_body = normalize_newlines(compiled_lf).replace("\n", "\r\n")
+def measure_antigravity_block_bytes(body_lf: str, rule_name: str = ANTIGRAVITY_RULE_NAME) -> int:
+    """Measure UTF-8 bytes after CRLF expansion inside a managed Antigravity rule block."""
+    trimmed_lf = normalize_newlines(body_lf).rstrip("\n")
+    crlf_body = trimmed_lf.replace("\n", "\r\n")
     expanded = (
-        f"{ANTIGRAVITY_BEGIN_MARKER}\r\n"
+        f"<!-- BEGIN claude_skills:{rule_name} -->\r\n"
         f"{crlf_body}\r\n"
-        f"{ANTIGRAVITY_END_MARKER}\r\n"
+        f"<!-- END claude_skills:{rule_name} -->\r\n"
     )
     return len(expanded.encode("utf-8"))
+
+
+def measure_antigravity_expanded_bytes(compiled_lf: str) -> int:
+    """Measure single-block CRLF UTF-8 bytes for backward-compatible callers."""
+    return measure_antigravity_block_bytes(compiled_lf, ANTIGRAVITY_RULE_NAME)
+
+
+def split_markdown_h2_sections(markdown_lf: str) -> list[str]:
+    """Split normalized Markdown into top-level `## ` sections outside fenced code blocks."""
+    normalized = normalize_newlines(markdown_lf).rstrip("\n")
+    if not normalized:
+        raise ValueError("Markdown body is empty")
+
+    lines = normalized.split("\n")
+    sections: list[str] = []
+    current: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    for line in lines:
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len:
+                in_fence = False
+            current.append(line)
+            continue
+
+        if not in_fence and line.startswith("## ") and current:
+            sections.append("\n".join(current))
+            current = [line]
+        else:
+            current.append(line)
+
+    if current:
+        sections.append("\n".join(current))
+    return sections
+
+
+def shard_antigravity_sections(
+    compiled_lf: str,
+    max_shard_bytes: int = ANTIGRAVITY_DEFAULT_MAX_SHARD_BYTES,
+    hard_limit_bytes: int = ANTIGRAVITY_BYTE_LIMIT,
+    rule_name: str = ANTIGRAVITY_RULE_NAME,
+) -> list[str]:
+    """Deterministically pack `## ` sections into Antigravity rule shards under `hard_limit_bytes`."""
+    if hard_limit_bytes <= 0:
+        raise ValueError(f"hard_limit_bytes must be positive, got {hard_limit_bytes}")
+    effective_target = min(max_shard_bytes, hard_limit_bytes - 1)
+    if effective_target <= 0:
+        raise ValueError(f"max_shard_bytes must be positive, got {max_shard_bytes}")
+
+    sections = split_markdown_h2_sections(compiled_lf)
+    shards: list[str] = []
+    buffer = ""
+
+    for sec in sections:
+        single_bytes = measure_antigravity_block_bytes(sec, rule_name)
+        if single_bytes >= hard_limit_bytes:
+            first_line = sec.split("\n", 1)[0]
+            raise ValueError(
+                f"Single section '{first_line}' expands to {single_bytes} bytes "
+                f">= Antigravity single-file limit {hard_limit_bytes} bytes"
+            )
+        if not buffer:
+            buffer = sec
+        else:
+            candidate = buffer + "\n" + sec
+            if measure_antigravity_block_bytes(candidate, rule_name) <= effective_target:
+                buffer = candidate
+            else:
+                shards.append(buffer.rstrip("\n"))
+                buffer = sec
+
+    if buffer:
+        shards.append(buffer.rstrip("\n"))
+    if not shards or len(shards) > 99:
+        raise ValueError(f"Unexpected Antigravity shard count: {len(shards)}")
+    return shards
 
 
 def resolve_vault_ops_script(repo_root: Path, explicit: str | None) -> Path:
@@ -281,7 +369,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-antigravity-bytes",
         type=int,
         default=ANTIGRAVITY_BYTE_LIMIT,
-        help=f"Strict upper bound for CRLF + Antigravity marker expanded bytes (default: {ANTIGRAVITY_BYTE_LIMIT}).",
+        help=(
+            "Strict per-file upper bound for each sharded Antigravity rule block in CRLF UTF-8 bytes "
+            f"(default: {ANTIGRAVITY_BYTE_LIMIT})."
+        ),
+    )
+    parser.add_argument(
+        "--max-antigravity-shard-bytes",
+        type=int,
+        default=ANTIGRAVITY_DEFAULT_MAX_SHARD_BYTES,
+        help=(
+            "Target packing threshold for each Antigravity modular rule shard in CRLF UTF-8 bytes "
+            f"(default: {ANTIGRAVITY_DEFAULT_MAX_SHARD_BYTES})."
+        ),
+    )
+    parser.add_argument(
+        "--max-total-bytes",
+        type=int,
+        default=DEFAULT_TOTAL_BYTE_LIMIT,
+        help=f"Strict upper bound for total CRLF UTF-8 bytes of compiled ETHOS.md (default: {DEFAULT_TOTAL_BYTE_LIMIT}).",
     )
     parser.add_argument(
         "--check",
@@ -321,14 +427,39 @@ def main(argv: list[str] | None = None) -> int:
 
     lf_bytes = len(compiled.encode("utf-8"))
     crlf_bytes = len(compiled.replace("\n", "\r\n").encode("utf-8"))
-    agy_bytes = measure_antigravity_expanded_bytes(compiled)
     line_count = len(compiled.splitlines())
     char_count = len(compiled)
 
-    if agy_bytes >= args.max_antigravity_bytes:
+    if crlf_bytes >= args.max_total_bytes:
         print(
-            f"ERROR: Antigravity expanded CRLF size {agy_bytes} bytes >= limit {args.max_antigravity_bytes} bytes "
+            f"ERROR: Total compiled CRLF size {crlf_bytes} bytes >= aggregate limit {args.max_total_bytes} bytes "
+            f"(LF={lf_bytes}, lines={line_count}, chars={char_count})",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        shards = shard_antigravity_sections(
+            compiled,
+            max_shard_bytes=args.max_antigravity_shard_bytes,
+            hard_limit_bytes=args.max_antigravity_bytes,
+        )
+    except ValueError as exc:
+        print(
+            f"ERROR: Antigravity shard byte gate failed: {exc} "
             f"(LF={lf_bytes}, CRLF={crlf_bytes}, lines={line_count}, chars={char_count})",
+            file=sys.stderr,
+        )
+        return 1
+
+    shard_sizes = [measure_antigravity_block_bytes(s) for s in shards]
+    max_shard_bytes = max(shard_sizes)
+    shards_summary = "[" + ", ".join(f"{b}B" for b in shard_sizes) + "]"
+
+    if max_shard_bytes >= args.max_antigravity_bytes:
+        print(
+            f"ERROR: Antigravity max shard CRLF size {max_shard_bytes} bytes >= limit {args.max_antigravity_bytes} bytes "
+            f"(shards={shards_summary}, LF={lf_bytes}, CRLF={crlf_bytes})",
             file=sys.stderr,
         )
         return 1
@@ -356,8 +487,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(
             f"OK: {output_path} matches {source_label} "
-            f"(lines={line_count}, chars={char_count}, LF={lf_bytes}B, CRLF={crlf_bytes}B, "
-            f"Antigravity={agy_bytes}/{args.max_antigravity_bytes}B)"
+            f"(lines={line_count}, chars={char_count}, LF={lf_bytes}B, CRLF={crlf_bytes}/{args.max_total_bytes}B, "
+            f"AntigravityShards={len(shards)} {shards_summary}, maxShard={max_shard_bytes}/{args.max_antigravity_bytes}B)"
         )
         return 0
 
@@ -365,8 +496,8 @@ def main(argv: list[str] | None = None) -> int:
     output_path.write_bytes(compiled.encode("utf-8"))
     print(
         f"WROTE: {output_path} from {source_label} "
-        f"(lines={line_count}, chars={char_count}, LF={lf_bytes}B, CRLF={crlf_bytes}B, "
-        f"Antigravity={agy_bytes}/{args.max_antigravity_bytes}B)"
+        f"(lines={line_count}, chars={char_count}, LF={lf_bytes}B, CRLF={crlf_bytes}/{args.max_total_bytes}B, "
+        f"AntigravityShards={len(shards)} {shards_summary}, maxShard={max_shard_bytes}/{args.max_antigravity_bytes}B)"
     )
     return 0
 

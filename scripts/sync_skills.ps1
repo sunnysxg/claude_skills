@@ -201,15 +201,10 @@ function New-ManagedRuleBlock {
     return $markers.Begin + $Newline + $body + $Newline + $markers.End
 }
 
-function Get-ManagedRulePlan {
+function Assert-ManagedRuleSourceMarkerHygiene {
     param(
         [Parameter(Mandatory)][string]$Name,
-        [Parameter(Mandatory)][string]$Client,
-        [Parameter(Mandatory)][string]$Mode,
-        [Parameter(Mandatory)][string]$TargetPath,
         [Parameter(Mandatory)][string]$SourceContent,
-        [string]$SourceRelPath = "global/ETHOS.md",
-        [AllowEmptyString()][string]$LegacyExactContent,
         [AllowEmptyCollection()][string[]]$LegacyNames = @()
     )
 
@@ -226,6 +221,120 @@ function Get-ManagedRulePlan {
             throw "Managed rule source contains legacy markers: $Name -> $legacyName"
         }
     }
+}
+
+function Measure-AntigravityManagedBlockBytes {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$BodyLf
+    )
+
+    $markers = Get-ManagedRuleMarkers $Name
+    $trimmed = Normalize-ManagedText $BodyLf
+    $crlfBody = $trimmed.Replace("`n", "`r`n")
+    $expanded = $markers.Begin + "`r`n" + $crlfBody + "`r`n" + $markers.End + "`r`n"
+    return [System.Text.Encoding]::UTF8.GetByteCount($expanded)
+}
+
+function Split-MarkdownH2Sections {
+    param([Parameter(Mandatory)][string]$SourceContent)
+
+    $normalized = Normalize-ManagedText $SourceContent
+    if (-not $normalized) {
+        throw "Managed rule source is empty"
+    }
+    $lines = $normalized.Split([char]"`n")
+    $sections = New-Object "System.Collections.Generic.List[string]"
+    $current = New-Object "System.Collections.Generic.List[string]"
+    $inFence = $false
+    $fenceChar = ""
+    $fenceLen = 0
+
+    foreach ($line in $lines) {
+        if ($line -match '^\s*(`{3,}|~{3,})') {
+            $marker = $Matches[1]
+            if (-not $inFence) {
+                $inFence = $true
+                $fenceChar = $marker.Substring(0, 1)
+                $fenceLen = $marker.Length
+            } elseif ($marker.Substring(0, 1) -ceq $fenceChar -and $marker.Length -ge $fenceLen) {
+                $inFence = $false
+            }
+            $current.Add($line)
+            continue
+        }
+        if ((-not $inFence) -and $line.StartsWith("## ", [System.StringComparison]::Ordinal) -and $current.Count -gt 0) {
+            $sections.Add(($current.ToArray() -join "`n"))
+            $current.Clear()
+            $current.Add($line)
+        } else {
+            $current.Add($line)
+        }
+    }
+    if ($current.Count -gt 0) {
+        $sections.Add(($current.ToArray() -join "`n"))
+    }
+    return $sections.ToArray()
+}
+
+function Get-AntigravityRuleShards {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$SourceContent,
+        [int]$MaxShardBytes = 18000,
+        [int]$HardLimitBytes = 24000
+    )
+
+    if ($MaxShardBytes -lt 200 -or $MaxShardBytes -ge $HardLimitBytes) {
+        throw "Invalid max_shard_bytes ($MaxShardBytes) for ${Name}: must be between 200 and $($HardLimitBytes - 1)"
+    }
+
+    $sections = @(Split-MarkdownH2Sections -SourceContent $SourceContent)
+    $shards = New-Object "System.Collections.Generic.List[string]"
+    $buffer = ""
+
+    foreach ($sec in $sections) {
+        $singleBytes = Measure-AntigravityManagedBlockBytes -Name $Name -BodyLf $sec
+        if ($singleBytes -ge $HardLimitBytes) {
+            $firstLine = ($sec.Split([char]"`n"))[0]
+            throw "Single section '$firstLine' in managed rule '$Name' expands to $singleBytes bytes (>= $HardLimitBytes Antigravity single-file limit)"
+        }
+        if (-not $buffer) {
+            $buffer = $sec
+        } else {
+            $candidate = $buffer + "`n" + $sec
+            $candBytes = Measure-AntigravityManagedBlockBytes -Name $Name -BodyLf $candidate
+            if ($candBytes -le $MaxShardBytes) {
+                $buffer = $candidate
+            } else {
+                $shards.Add((Normalize-ManagedText $buffer))
+                $buffer = $sec
+            }
+        }
+    }
+    if ($buffer) {
+        $shards.Add((Normalize-ManagedText $buffer))
+    }
+    if ($shards.Count -eq 0 -or $shards.Count -gt 99) {
+        throw "Unexpected Antigravity shard count ($($shards.Count)) for rule: $Name"
+    }
+    return $shards.ToArray()
+}
+
+function Get-ManagedRulePlan {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Client,
+        [Parameter(Mandatory)][string]$Mode,
+        [Parameter(Mandatory)][string]$TargetPath,
+        [Parameter(Mandatory)][string]$SourceContent,
+        [string]$SourceRelPath = "global/ETHOS.md",
+        [AllowEmptyString()][string]$LegacyExactContent,
+        [AllowEmptyCollection()][string[]]$LegacyNames = @()
+    )
+
+    Assert-ManagedRuleSourceMarkerHygiene -Name $Name -SourceContent $SourceContent -LegacyNames $LegacyNames
+    $markers = Get-ManagedRuleMarkers $Name
 
     $existing = Get-Item -LiteralPath $TargetPath -Force -ErrorAction SilentlyContinue
     if ($null -eq $existing) {
@@ -293,7 +402,7 @@ function Get-ManagedRulePlan {
         }
     }
 
-    if ($Mode -notin @("managed_block", "managed_include")) {
+    if ($Mode -ne "managed_block") {
         throw "Unsupported managed rule mode: $Mode"
     }
 
@@ -426,12 +535,13 @@ function Get-ManagedRulePlan {
     }
 }
 
-function Get-LegacyCursorRulePlan {
+function Get-LegacyManagedFilePlan {
     param(
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][string]$Client,
+        [Parameter(Mandatory)][string]$Mode,
         [Parameter(Mandatory)][string]$LegacyPath,
-        [AllowEmptyCollection()][string[]]$LegacyNames = @()
+        [AllowEmptyCollection()][string[]]$AllowedMarkerNames = @()
     )
 
     $existing = Get-Item -LiteralPath $LegacyPath -Force -ErrorAction SilentlyContinue
@@ -443,28 +553,30 @@ function Get-LegacyCursorRulePlan {
         return [PSCustomObject]@{
             Name = $Name
             Client = $Client
-            Mode = "cursor_mdc"
+            Mode = $Mode
             TargetPath = $LegacyPath
             State = "LegacyUnmanagedSkipped"
             DesiredContent = $null
-            Detail = "legacy Cursor rule path is a directory or reparse point; leaving untouched"
+            Detail = "legacy rule path is a directory or reparse point; leaving untouched"
         }
     }
 
     $content = [System.IO.File]::ReadAllText($LegacyPath)
     $validMatches = @()
     $hasMalformed = $false
-    foreach ($legacyName in @($LegacyNames)) {
-        if (-not $legacyName) { continue }
-        $legacyMarkers = Get-ManagedRuleMarkers $legacyName
-        $legBegin = @(Get-MarkerMatches -Content $content -Marker $legacyMarkers.Begin)
-        $legEnd = @(Get-MarkerMatches -Content $content -Marker $legacyMarkers.End)
+    $checkedNames = @()
+    foreach ($markerName in @($AllowedMarkerNames)) {
+        if (-not $markerName -or ($checkedNames -contains $markerName)) { continue }
+        $checkedNames += $markerName
+        $candidateMarkers = Get-ManagedRuleMarkers $markerName
+        $legBegin = @(Get-MarkerMatches -Content $content -Marker $candidateMarkers.Begin)
+        $legEnd = @(Get-MarkerMatches -Content $content -Marker $candidateMarkers.End)
         if ($legBegin.Count -eq 0 -and $legEnd.Count -eq 0) {
             continue
         }
         if ($legBegin.Count -eq 1 -and $legEnd.Count -eq 1 -and
             $legBegin[0].Index -lt $legEnd[0].Index) {
-            $validMatches += $legacyName
+            $validMatches += $markerName
         } else {
             $hasMalformed = $true
         }
@@ -474,32 +586,311 @@ function Get-LegacyCursorRulePlan {
         return [PSCustomObject]@{
             Name = $Name
             Client = $Client
-            Mode = "cursor_mdc"
+            Mode = $Mode
             TargetPath = $LegacyPath
             State = "Malformed"
             DesiredContent = $null
-            Detail = "legacy Cursor rule has malformed or duplicate managed markers"
+            Detail = "legacy managed rule file has malformed or duplicate managed markers"
         }
     }
     if ($validMatches.Count -eq 1) {
         return [PSCustomObject]@{
             Name = $Name
             Client = $Client
-            Mode = "cursor_mdc"
+            Mode = $Mode
             TargetPath = $LegacyPath
             State = "LegacyCleanup"
             DesiredContent = $null
-            Detail = "legacy managed Cursor rule 'claude_skills:$($validMatches[0])' should be removed"
+            Detail = "legacy managed rule file 'claude_skills:$($validMatches[0])' should be removed"
         }
     }
     return [PSCustomObject]@{
         Name = $Name
         Client = $Client
-        Mode = "cursor_mdc"
+        Mode = $Mode
         TargetPath = $LegacyPath
         State = "LegacyUnmanagedSkipped"
         DesiredContent = $null
-        Detail = "legacy Cursor path has no managed markers; leaving untouched"
+        Detail = "legacy rule path has no managed markers; leaving untouched"
+    }
+}
+
+function Get-LegacyBlockStripPlan {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Client,
+        [Parameter(Mandatory)][string]$Mode,
+        [Parameter(Mandatory)][string]$LegacyPath,
+        [AllowEmptyCollection()][string[]]$AllowedMarkerNames = @()
+    )
+
+    $existing = Get-Item -LiteralPath $LegacyPath -Force -ErrorAction SilentlyContinue
+    if ($null -eq $existing) {
+        return $null
+    }
+    if ($existing.PSIsContainer -or
+        ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        return [PSCustomObject]@{
+            Name = $Name
+            Client = $Client
+            Mode = $Mode
+            TargetPath = $LegacyPath
+            State = "LegacyUnmanagedSkipped"
+            DesiredContent = $null
+            Detail = "legacy block rule path is a directory or reparse point; leaving untouched"
+        }
+    }
+
+    $content = [System.IO.File]::ReadAllText($LegacyPath)
+    $newline = Get-PreferredNewline $content
+    $validBlocks = @()
+    $hasMalformed = $false
+    $checkedNames = @()
+    foreach ($markerName in @($AllowedMarkerNames)) {
+        if (-not $markerName -or ($checkedNames -contains $markerName)) { continue }
+        $checkedNames += $markerName
+        $candidateMarkers = Get-ManagedRuleMarkers $markerName
+        $beg = @(Get-MarkerMatches -Content $content -Marker $candidateMarkers.Begin)
+        $end = @(Get-MarkerMatches -Content $content -Marker $candidateMarkers.End)
+        if ($beg.Count -eq 0 -and $end.Count -eq 0) {
+            continue
+        }
+        if ($beg.Count -eq 1 -and $end.Count -eq 1 -and $beg[0].Index -lt $end[0].Index) {
+            $validBlocks += [PSCustomObject]@{
+                Name = $markerName
+                Begin = $beg[0]
+                End = $end[0]
+            }
+        } else {
+            $hasMalformed = $true
+        }
+    }
+
+    if ($hasMalformed -or $validBlocks.Count -gt 1) {
+        return [PSCustomObject]@{
+            Name = $Name
+            Client = $Client
+            Mode = $Mode
+            TargetPath = $LegacyPath
+            State = "Malformed"
+            DesiredContent = $null
+            Detail = "legacy block file has malformed, duplicated, or mixed managed markers"
+        }
+    }
+
+    if ($validBlocks.Count -eq 0) {
+        # Pure machine-private rule file with no managed markers; completely healthy.
+        return $null
+    }
+
+    $matched = $validBlocks[0]
+    $before = $content.Substring(0, $matched.Begin.Index)
+    $after = $content.Substring($matched.End.Index + $matched.End.Length)
+    $beforeHasText = $before.Trim().Length -gt 0
+    $afterHasText = $after.Trim().Length -gt 0
+
+    if ((-not $beforeHasText) -and (-not $afterHasText)) {
+        return [PSCustomObject]@{
+            Name = $Name
+            Client = $Client
+            Mode = $Mode
+            TargetPath = $LegacyPath
+            State = "LegacyCleanup"
+            DesiredContent = $null
+            Detail = "legacy managed-only rule file 'claude_skills:$($matched.Name)' should be removed"
+        }
+    }
+
+    if ($beforeHasText -and (-not $afterHasText)) {
+        $stripped = $before.TrimEnd([char[]]@("`r", "`n")) + $newline
+    } elseif ((-not $beforeHasText) -and $afterHasText) {
+        $stripped = $after.TrimStart([char[]]@("`r", "`n"))
+    } else {
+        $stripped = $before.TrimEnd([char[]]@("`r", "`n")) + $newline + $newline + $after.TrimStart([char[]]@("`r", "`n"))
+    }
+
+    return [PSCustomObject]@{
+        Name = $Name
+        Client = $Client
+        Mode = $Mode
+        TargetPath = $LegacyPath
+        State = "LegacyBlockStrip"
+        DesiredContent = $stripped
+        Detail = "legacy managed block 'claude_skills:$($matched.Name)' should be stripped while preserving local content"
+    }
+}
+
+function Get-AntigravityRulesDirPlans {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Client,
+        [Parameter(Mandatory)][string]$TargetDir,
+        [Parameter(Mandatory)][string]$FilePrefix,
+        [Parameter(Mandatory)][string]$SourceContent,
+        [string]$SourceRelPath = "global/ETHOS.md",
+        [int]$MaxShardBytes = 18000,
+        [AllowEmptyCollection()][string[]]$LegacyNames = @()
+    )
+
+    Assert-ManagedRuleSourceMarkerHygiene -Name $Name -SourceContent $SourceContent -LegacyNames $LegacyNames
+    if ($FilePrefix -notmatch "^[a-z0-9][a-z0-9_-]{0,63}$") {
+        throw "Invalid Antigravity rule file_prefix: $FilePrefix"
+    }
+
+    $dirItem = Get-Item -LiteralPath $TargetDir -Force -ErrorAction SilentlyContinue
+    if ($null -ne $dirItem) {
+        if ((-not $dirItem.PSIsContainer) -or ($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            $unsafePlan = [PSCustomObject]@{
+                Name = $Name
+                Client = $Client
+                Mode = "antigravity_rules_dir"
+                TargetPath = $TargetDir
+                State = "UnsafeTarget"
+                DesiredContent = $null
+                Detail = "target rules directory is a regular file or reparse point"
+            }
+            return [PSCustomObject]@{
+                RulePlans = @($unsafePlan)
+                CleanupPlans = @()
+                ShardPaths = @()
+            }
+        }
+    }
+
+    $shards = @(Get-AntigravityRuleShards -Name $Name -SourceContent $SourceContent -MaxShardBytes $MaxShardBytes)
+    $total = $shards.Count
+    $rulePlans = @()
+    $cleanupPlans = @()
+    $shardPaths = @()
+    $desiredNamesLower = @{}
+    $allAllowedMarkerNames = @($Name) + @($LegacyNames)
+
+    for ($i = 0; $i -lt $total; $i += 1) {
+        $partNum = $i + 1
+        $partLabel = $partNum.ToString("D2")
+        $fileName = "$FilePrefix-$partLabel.md"
+        $desiredNamesLower[$fileName.ToLowerInvariant()] = $true
+        $shardPath = Join-Path $TargetDir $fileName
+        $shardPaths += $shardPath
+
+        $existing = Get-Item -LiteralPath $shardPath -Force -ErrorAction SilentlyContinue
+        if ($null -eq $existing) {
+            $newline = "`n"
+            $block = New-ManagedRuleBlock -Name $Name -SourceContent $shards[$i] -Newline $newline
+            $expected = "---${newline}trigger: always_on${newline}description: `"Global rules generated from claude_skills/${SourceRelPath} (part ${partNum}/${total})`"$newline---${newline}$block$newline"
+            $rulePlans += [PSCustomObject]@{
+                Name = "$Name[$partLabel/$($total.ToString('D2'))]"
+                Client = $Client
+                Mode = "antigravity_rules_dir"
+                TargetPath = $shardPath
+                State = "MissingFile"
+                DesiredContent = $expected
+                Detail = "target rule shard does not exist"
+            }
+            continue
+        }
+
+        if ($existing.PSIsContainer -or ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            $rulePlans += [PSCustomObject]@{
+                Name = "$Name[$partLabel/$($total.ToString('D2'))]"
+                Client = $Client
+                Mode = "antigravity_rules_dir"
+                TargetPath = $shardPath
+                State = "UnsafeTarget"
+                DesiredContent = $null
+                Detail = "target rule shard is a directory or reparse point"
+            }
+            continue
+        }
+
+        $content = [System.IO.File]::ReadAllText($shardPath)
+        $newline = Get-PreferredNewline $content
+        $block = New-ManagedRuleBlock -Name $Name -SourceContent $shards[$i] -Newline $newline
+        $expected = "---${newline}trigger: always_on${newline}description: `"Global rules generated from claude_skills/${SourceRelPath} (part ${partNum}/${total})`"$newline---${newline}$block$newline"
+
+        if ((Normalize-ManagedText $content) -ceq (Normalize-ManagedText $expected)) {
+            $rulePlans += [PSCustomObject]@{
+                Name = "$Name[$partLabel/$($total.ToString('D2'))]"
+                Client = $Client
+                Mode = "antigravity_rules_dir"
+                TargetPath = $shardPath
+                State = "Current"
+                DesiredContent = $expected
+                Detail = "generated Antigravity rule shard is current"
+            }
+            continue
+        }
+
+        $validMatches = @()
+        $hasMalformed = $false
+        $checkedNames = @()
+        foreach ($markerName in $allAllowedMarkerNames) {
+            if (-not $markerName -or ($checkedNames -contains $markerName)) { continue }
+            $checkedNames += $markerName
+            $candMarkers = Get-ManagedRuleMarkers $markerName
+            $bMatches = @(Get-MarkerMatches -Content $content -Marker $candMarkers.Begin)
+            $eMatches = @(Get-MarkerMatches -Content $content -Marker $candMarkers.End)
+            if ($bMatches.Count -eq 0 -and $eMatches.Count -eq 0) {
+                continue
+            }
+            if ($bMatches.Count -eq 1 -and $eMatches.Count -eq 1 -and $bMatches[0].Index -lt $eMatches[0].Index) {
+                $validMatches += $markerName
+            } else {
+                $hasMalformed = $true
+            }
+        }
+
+        if ($hasMalformed -or $validMatches.Count -gt 1) {
+            $state = "Malformed"
+            $detail = "managed markers in Antigravity rule shard are missing, duplicated, or out of order"
+            $desiredOut = $null
+        } elseif ($validMatches.Count -eq 1) {
+            $state = if ($validMatches[0] -ceq $Name) { "Stale" } else { "Legacy" }
+            $detail = "generated Antigravity rule shard differs from source"
+            $desiredOut = $expected
+        } else {
+            $state = "UnmanagedFile"
+            $detail = "dedicated Antigravity rule shard exists without managed markers"
+            $desiredOut = $null
+        }
+
+        $rulePlans += [PSCustomObject]@{
+            Name = "$Name[$partLabel/$($total.ToString('D2'))]"
+            Client = $Client
+            Mode = "antigravity_rules_dir"
+            TargetPath = $shardPath
+            State = $state
+            DesiredContent = $desiredOut
+            Detail = $detail
+        }
+    }
+
+    if ($null -ne $dirItem) {
+        $shardPattern = "^" + [regex]::Escape($FilePrefix) + "-[0-9]+\.md$"
+        $dirChildren = @(Get-ChildItem -LiteralPath $TargetDir -Force | Sort-Object -Property Name)
+        foreach ($child in $dirChildren) {
+            if ($child.Name -notmatch $shardPattern) {
+                continue
+            }
+            if ($desiredNamesLower.ContainsKey($child.Name.ToLowerInvariant())) {
+                continue
+            }
+            $extraPlan = Get-LegacyManagedFilePlan `
+                -Name $Name `
+                -Client $Client `
+                -Mode "antigravity_rules_dir" `
+                -LegacyPath $child.FullName `
+                -AllowedMarkerNames $allAllowedMarkerNames
+            if ($null -ne $extraPlan) {
+                $cleanupPlans += $extraPlan
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        RulePlans = $rulePlans
+        CleanupPlans = $cleanupPlans
+        ShardPaths = $shardPaths
     }
 }
 
@@ -1294,71 +1685,144 @@ if ($manageRules) {
                 continue
             }
             $mode = [string]$target.mode
-            if ($mode -notin @("managed_block", "managed_include", "cursor_mdc")) {
+            if ($mode -notin @("managed_block", "cursor_mdc", "antigravity_rules_dir")) {
                 throw "Unsupported managed rule mode: $ruleName -> $mode"
-            }
-            $effectiveSourceContent = $ruleSourceContent
-            if ($mode -eq "managed_include") {
-                $includeLine = [string](Get-ObjectProperty $target "include_line")
-                if (-not $includeLine -or -not $includeLine.Trim()) {
-                    throw "managed_include target must declare include_line: $ruleName -> $targetClient"
-                }
-                $effectiveSourceContent = $includeLine
             }
             $targetPath = Expand-PortablePath -PathValue ([string]$target.path) -BasePath $repoRoot
             $normalizedTarget = Get-NormalizedPath $targetPath
             if ((Test-SamePath $normalizedTarget $normalizedSourceRoot) -or
                 $normalizedTarget.StartsWith($sourcePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-                throw "Refusing to manage a rule file inside the source repository: $targetPath"
+                throw "Refusing to manage a rule target inside the source repository: $targetPath"
             }
-            if ($managedRuleTargetPaths.ContainsKey($normalizedTarget)) {
-                throw "Duplicate managed rule target path: $targetPath"
-            }
-            $managedRuleTargetPaths[$normalizedTarget] = $true
-            $legacyExactContent = [string](Get-ObjectProperty $target "legacy_exact_content")
-            $managedRulePlans += Get-ManagedRulePlan `
-                -Name $ruleName `
-                -Client $targetClient `
-                -Mode $mode `
-                -TargetPath $targetPath `
-                -SourceContent $effectiveSourceContent `
-                -SourceRelPath $ruleSourceRel `
-                -LegacyExactContent $legacyExactContent `
-                -LegacyNames $ruleLegacyNames
 
-            if ($mode -eq "cursor_mdc") {
-                $legacyPathsProp = $target.PSObject.Properties["legacy_paths"]
-                if ($null -ne $legacyPathsProp -and $null -ne $legacyPathsProp.Value) {
-                    if (-not ($legacyPathsProp.Value -is [System.Array])) {
-                        throw "Managed rule target legacy_paths must be an array: $ruleName -> $targetClient"
+            $targetProtectedNormalizedPaths = @($normalizedTarget)
+            if ($mode -eq "antigravity_rules_dir") {
+                $filePrefix = [string](Get-ObjectProperty $target "file_prefix")
+                if (-not $filePrefix -or -not $filePrefix.Trim()) {
+                    $filePrefix = "claude-skills-$ruleName"
+                } else {
+                    $filePrefix = $filePrefix.Trim()
+                }
+                $maxShardBytesProp = $target.PSObject.Properties["max_shard_bytes"]
+                $maxShardBytes = 18000
+                if ($null -ne $maxShardBytesProp -and $null -ne $maxShardBytesProp.Value) {
+                    $maxShardBytes = [int]$maxShardBytesProp.Value
+                }
+                $dirPrefixKey = "$normalizedTarget::$($filePrefix.ToLowerInvariant())"
+                if ($managedRuleTargetPaths.ContainsKey($dirPrefixKey)) {
+                    throw "Duplicate Antigravity rules dir + file_prefix target: $targetPath ($filePrefix)"
+                }
+                $managedRuleTargetPaths[$dirPrefixKey] = $true
+
+                $agyDirPlans = Get-AntigravityRulesDirPlans `
+                    -Name $ruleName `
+                    -Client $targetClient `
+                    -TargetDir $targetPath `
+                    -FilePrefix $filePrefix `
+                    -SourceContent $ruleSourceContent `
+                    -SourceRelPath $ruleSourceRel `
+                    -MaxShardBytes $maxShardBytes `
+                    -LegacyNames $ruleLegacyNames
+
+                foreach ($sp in @($agyDirPlans.ShardPaths)) {
+                    $normSp = Get-NormalizedPath $sp
+                    if ($managedRuleTargetPaths.ContainsKey($normSp)) {
+                        throw "Duplicate managed rule target path: $sp"
                     }
-                    $seenLegacyPaths = @{}
-                    foreach ($rawLegacyPath in $legacyPathsProp.Value) {
-                        $lpStr = [string]$rawLegacyPath
-                        if (-not $lpStr -or -not $lpStr.Trim()) {
-                            throw "Managed rule target legacy_paths contains empty path: $ruleName -> $targetClient"
-                        }
-                        $expandedLegacyPath = Expand-PortablePath -PathValue $lpStr.Trim() -BasePath $repoRoot
-                        $normalizedLegacyPath = Get-NormalizedPath $expandedLegacyPath
-                        if ((Test-SamePath $normalizedLegacyPath $normalizedSourceRoot) -or
-                            $normalizedLegacyPath.StartsWith($sourcePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-                            throw "Refusing to inspect legacy rule path inside the source repository: $expandedLegacyPath"
-                        }
-                        if (Test-SamePath $normalizedLegacyPath $normalizedTarget) {
+                    $managedRuleTargetPaths[$normSp] = $true
+                    $targetProtectedNormalizedPaths += $normSp
+                }
+                $managedRulePlans += @($agyDirPlans.RulePlans)
+                $legacyCleanupPlans += @($agyDirPlans.CleanupPlans)
+            } else {
+                if ($managedRuleTargetPaths.ContainsKey($normalizedTarget)) {
+                    throw "Duplicate managed rule target path: $targetPath"
+                }
+                $managedRuleTargetPaths[$normalizedTarget] = $true
+                $legacyExactContent = [string](Get-ObjectProperty $target "legacy_exact_content")
+                $managedRulePlans += Get-ManagedRulePlan `
+                    -Name $ruleName `
+                    -Client $targetClient `
+                    -Mode $mode `
+                    -TargetPath $targetPath `
+                    -SourceContent $ruleSourceContent `
+                    -SourceRelPath $ruleSourceRel `
+                    -LegacyExactContent $legacyExactContent `
+                    -LegacyNames $ruleLegacyNames
+            }
+
+            $legacyPathsProp = $target.PSObject.Properties["legacy_paths"]
+            if ($null -ne $legacyPathsProp -and $null -ne $legacyPathsProp.Value) {
+                if (-not ($legacyPathsProp.Value -is [System.Array])) {
+                    throw "Managed rule target legacy_paths must be an array: $ruleName -> $targetClient"
+                }
+                $seenLegacyPaths = @{}
+                foreach ($rawLegacyPath in $legacyPathsProp.Value) {
+                    $lpStr = [string]$rawLegacyPath
+                    if (-not $lpStr -or -not $lpStr.Trim()) {
+                        throw "Managed rule target legacy_paths contains empty path: $ruleName -> $targetClient"
+                    }
+                    $expandedLegacyPath = Expand-PortablePath -PathValue $lpStr.Trim() -BasePath $repoRoot
+                    $normalizedLegacyPath = Get-NormalizedPath $expandedLegacyPath
+                    if ((Test-SamePath $normalizedLegacyPath $normalizedSourceRoot) -or
+                        $normalizedLegacyPath.StartsWith($sourcePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        throw "Refusing to inspect legacy rule path inside the source repository: $expandedLegacyPath"
+                    }
+                    foreach ($protPath in $targetProtectedNormalizedPaths) {
+                        if (Test-SamePath $normalizedLegacyPath $protPath) {
                             throw "Legacy rule path must differ from target path: $expandedLegacyPath"
                         }
-                        if ($seenLegacyPaths.ContainsKey($normalizedLegacyPath)) {
-                            continue
+                    }
+                    if ($seenLegacyPaths.ContainsKey($normalizedLegacyPath)) {
+                        continue
+                    }
+                    $seenLegacyPaths[$normalizedLegacyPath] = $true
+                    $cleanupPlan = Get-LegacyManagedFilePlan `
+                        -Name $ruleName `
+                        -Client $targetClient `
+                        -Mode $mode `
+                        -LegacyPath $expandedLegacyPath `
+                        -AllowedMarkerNames (@($ruleName) + @($ruleLegacyNames))
+                    if ($null -ne $cleanupPlan) {
+                        $legacyCleanupPlans += $cleanupPlan
+                    }
+                }
+            }
+
+            $legacyBlockPathsProp = $target.PSObject.Properties["legacy_block_paths"]
+            if ($null -ne $legacyBlockPathsProp -and $null -ne $legacyBlockPathsProp.Value) {
+                if (-not ($legacyBlockPathsProp.Value -is [System.Array])) {
+                    throw "Managed rule target legacy_block_paths must be an array: $ruleName -> $targetClient"
+                }
+                $seenLegacyBlockPaths = @{}
+                foreach ($rawLegacyBlockPath in $legacyBlockPathsProp.Value) {
+                    $lbStr = [string]$rawLegacyBlockPath
+                    if (-not $lbStr -or -not $lbStr.Trim()) {
+                        throw "Managed rule target legacy_block_paths contains empty path: $ruleName -> $targetClient"
+                    }
+                    $expandedLegacyBlockPath = Expand-PortablePath -PathValue $lbStr.Trim() -BasePath $repoRoot
+                    $normalizedLegacyBlockPath = Get-NormalizedPath $expandedLegacyBlockPath
+                    if ((Test-SamePath $normalizedLegacyBlockPath $normalizedSourceRoot) -or
+                        $normalizedLegacyBlockPath.StartsWith($sourcePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        throw "Refusing to inspect legacy block rule path inside the source repository: $expandedLegacyBlockPath"
+                    }
+                    foreach ($protPath in $targetProtectedNormalizedPaths) {
+                        if (Test-SamePath $normalizedLegacyBlockPath $protPath) {
+                            throw "Legacy block rule path must differ from target path: $expandedLegacyBlockPath"
                         }
-                        $seenLegacyPaths[$normalizedLegacyPath] = $true
-                        $cleanupPlan = Get-LegacyCursorRulePlan `
-                            -Name $ruleName `
-                            -Client $targetClient `
-                            -LegacyPath $expandedLegacyPath `
-                            -LegacyNames $ruleLegacyNames
-                        if ($null -ne $cleanupPlan) {
-                            $legacyCleanupPlans += $cleanupPlan
-                        }
+                    }
+                    if ($seenLegacyBlockPaths.ContainsKey($normalizedLegacyBlockPath)) {
+                        continue
+                    }
+                    $seenLegacyBlockPaths[$normalizedLegacyBlockPath] = $true
+                    $stripPlan = Get-LegacyBlockStripPlan `
+                        -Name $ruleName `
+                        -Client $targetClient `
+                        -Mode $mode `
+                        -LegacyPath $expandedLegacyBlockPath `
+                        -AllowedMarkerNames (@($ruleName) + @($ruleLegacyNames))
+                    if ($null -ne $stripPlan) {
+                        $legacyCleanupPlans += $stripPlan
                     }
                 }
             }
@@ -1436,6 +1900,21 @@ foreach ($cleanup in $legacyCleanupPlans) {
             } else {
                 [System.IO.File]::Delete($cleanup.TargetPath)
                 Write-Host "$prefix removed legacy managed file -> $($cleanup.TargetPath)" -ForegroundColor Green
+                $ruleChanges += 1
+            }
+        }
+        "LegacyBlockStrip" {
+            if ($Command -eq "Doctor") {
+                Write-Host "$prefix LEGACYBLOCKSTRIP: $($cleanup.Detail) -> $($cleanup.TargetPath)" -ForegroundColor Yellow
+                $ruleMissingOrStale += 1
+            } elseif ($DryRun) {
+                Write-Host "$prefix would strip legacy managed block (preserving local content) -> $($cleanup.TargetPath)"
+                $ruleChanges += 1
+            } elseif ($blockRuleWrites) {
+                Write-Host "$prefix not updated because managed-rule preflight found a conflict -> $($cleanup.TargetPath)" -ForegroundColor Yellow
+            } else {
+                Write-Utf8FileAtomic -PathValue $cleanup.TargetPath -Content $cleanup.DesiredContent
+                Write-Host "$prefix stripped legacy managed block (preserved local content) -> $($cleanup.TargetPath)" -ForegroundColor Green
                 $ruleChanges += 1
             }
         }

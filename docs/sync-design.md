@@ -211,10 +211,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
   管理标记，报冲突且不覆盖。声明 `legacy_paths`（如 `~/.cursor/rules/claude-skills-common.mdc`）
   时，仅当旧文件确含 `legacy_names` 的单段合法受管标记才在正式 `Sync` 时安全清理（未受管同名文件
   绝不误删；畸形旧标记报冲突）。
-- Codex 与 Antigravity 只替换对应 `AGENTS.md` 的 `claude_skills:global-ethos` 管理区块，区块前后
-  本机内容原样保留；遇到 `legacy_names`（如 `claude_skills:global-common`）的单段合法旧区块时原地
-  平滑升级为新标记区块（不产生双区块重复加载）；缺失标记时追加，单侧/重复/逆序标记或新旧标记并存时
-  报冲突。
+- Codex 只替换 `~/.codex/AGENTS.md` 的 `claude_skills:global-ethos` 管理区块，区块前后本机内容
+  原样保留；遇到 `legacy_names`（如 `claude_skills:global-common`）的单段合法旧区块时原地平滑升级
+  为新标记区块（不产生双区块重复加载）；缺失标记时追加，单侧/重复/逆序标记或新旧标记并存时报冲突。
+- Antigravity 以 `antigravity_rules_dir` 模式在 `~/.gemini/config/rules/` 下生成按 `## ` 节切分的
+  `claude-skills-ethos-*.md`（`trigger: always_on`，默认打包上限 18,000 字节，严格 `< 24,000`
+  字节单文件硬上限），不接管同目录其他未受管规则；收缩时仅删除确含受管标记的多余旧分片；对声明在
+  `legacy_block_paths`（`~/.gemini/AGENTS.md`）中的旧受管标记块，正式 `Sync` 时安全剥离标记块并完整保留
+  块外本机私有内容（无块外非空白内容时删除空壳文件），畸形标记报冲突。
 - 脚本只写选中客户端的 skill 根，不读取或复制认证、密钥、整份 Codex 配置、Computer Use
   allowlist、Clash 配置或 session 归档。
 
@@ -276,8 +280,8 @@ Claude 的加载模式与版本差异见 [agent-paths.md](../neat-freak/referenc
 
 `global/ETHOS.md` 是跨客户端规则的唯一仓内事实源，由确定性脚本 `scripts/compile_ethos.py` 从
 Obsidian 主库母本 `1-Zettelkasten/2201-4 Ethos.md` 编译生成（提取 `# 内容` 至 `# 感想` 正文，
-将行内代码外的双链浓缩为极短 `[[编号]]` 索引，拼接 5 条厂商中立机械约定，并内置 CRLF +
-Antigravity 标记块 `< 24,000` UTF-8 字节门禁；`--check` 用于校验零漂移）。客户端入口只做加载适配，
+将行内代码外的双链浓缩为极短 `[[编号]]` 索引，拼接 5 条厂商中立机械约定，并内置 Antigravity 按
+`## ` 节分片后每片 `< 24,000` UTF-8 字节门禁与总体积门禁；`--check` 用于校验零漂移）。客户端入口只做加载适配，
 不再各维护一份正文：
 
 | 客户端 | 入口 | 投影方式 | 本机内容边界 |
@@ -285,7 +289,7 @@ Antigravity 标记块 `< 24,000` UTF-8 字节门禁；`--check` 用于校验零�
 | Claude Code | `~/.claude/CLAUDE.md` → `skills/global/CLAUDE.md` | `global/CLAUDE.md` 仅用 `@ETHOS.md` 相对导入 | 用户级入口导入行之外可追加本机规则 |
 | Cursor 3.9.16+ | `~/.cursor/rules/claude-skills-ethos.mdc` | 同步器生成带 `alwaysApply: true` frontmatter 的用户文件规则，并安全清理含旧受管标记的 `claude-skills-common.mdc` | 只接管专用受管文件，不碰同目录其他未受管规则 |
 | Codex | `~/.codex/AGENTS.md` | 同步器更新 `claude_skills:global-ethos` 标记区块（`managed_block` 拷贝正文；单段合法旧区块 `global-common` 原地升级） | 区块前后内容原样保留 |
-| Antigravity | `~/.gemini/AGENTS.md` | 同步器更新 `claude_skills:global-ethos` 标记区块（`managed_include` 写入单行 `@[Global Ethos](~/.claude/skills/global/ETHOS.md)` 实时内联；单段合法旧区块 `global-common` 原地升级） | 区块前后内容原样保留 |
+| Antigravity | `~/.gemini/config/rules/claude-skills-ethos-*.md` | 同步器以 `antigravity_rules_dir` 模式按 `## ` 节确定性切分生成带 `trigger: always_on` 的模块规则（默认每片 `≤ 18,000` 字节），并从 `~/.gemini/AGENTS.md` 自动剥离历史受管标记块 | `~/.gemini/AGENTS.md` 100% 留给本机私有规则；`config/rules/` 同目录未受管规则不动 |
 
 Cursor 官方稳定入口仍是 Settings → Rules → User Rules；当前 vmcc 的 3.9.16 已确认实现
 `~/.cursor/rules/*.mdc` 用户文件规则。同步器采用文件入口，便于从 `ETHOS.md` 自动更新和
@@ -312,8 +316,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
 ```
 
 覆盖首次创建、DryRun、Doctor 漂移、幂等不改 mtime、块外内容保留、精确旧占位迁移、
-`global-common -> global-ethos` 原地平滑升级与旧受管 Cursor 文件清理（含未受管同名文件保护），
-以及畸形/新旧并存/未受管文件冲突。Linux 同步器已实现对称状态机，但仍需在 Linux host 实机复验。
+`global-common -> global-ethos` 原地平滑升级、Antigravity 按 `## ` 分片生成与收缩清理、
+`~/.gemini/AGENTS.md` 历史受管块剥离（保留 `cpu005` 等本机内容或删除纯受管空壳）、旧受管 Cursor
+文件清理（含未受管同名文件保护），以及畸形/新旧并存/未受管文件冲突。Linux 同步器已实现对称状态机，但仍需在 Linux host 实机复验。
 
 ## 7. session-log 跨 host（后续切片）
 
@@ -377,11 +382,11 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 | SSH host | key + 最小权限账户 + VPN/mesh；无公开 app-server listener | 人工验收 |
 | Windows Computer Use | 在执行 host 前台运行，保持解锁；allowlist 不跨机 | 人工验收 |
 | Git 敏感边界 | auth、私钥、`config.toml`、allowlist、Clash 运行期文件不入库 | 已设计，需 CI 检查 |
-| `ETHOS.md` 确定性编译与字节门禁 | `compile_ethos.py` 从主库母本编译 `global/ETHOS.md`、保留 `[[编号]]` 索引、验证 CRLF + Antigravity 标记块 `< 24,000` UTF-8 字节与 `--check` | 2026-12-18 实测最新定稿 `23,935 / 24,000` 字节（第八稿首发 `23,171` 字节），四端零截断；单测与主库 `--check` 全绿 |
+| `ETHOS.md` 确定性编译与分片字节门禁 | `compile_ethos.py` 从主库母本编译 `global/ETHOS.md`、保留 `[[编号]]` 索引、验证按 `## ` 分片后每片 `< 24,000` UTF-8 字节与总体积门禁及 `--check` | 2026-12-18 实测最新定稿总体积 `23,849 / 48,000` CRLF 字节，自动切分为 2 片（`16,199B` + `7,816B`，每片远低于 `24,000B` 上限）；单测与主库 `--check` 全绿 |
 | ETHOS → Claude adapter | 相对 `@ETHOS.md` 导入只加载一份正文 | 已实现；上线后复验 |
 | ETHOS → Cursor user file rule | 生成专用 alwaysApply `claude-skills-ethos.mdc`，并安全清理旧受管 `claude-skills-common.mdc`（未受管同名文件不动） | Windows PS 5.1/7 隔离回归通过；上线后复验 |
 | ETHOS → Codex managed block | 更新 `global-ethos` 公共区块（旧 `global-common` 单段合法区块原地升级）且保留机器私有区块 | Windows PS 5.1/7 隔离回归通过；上线后复验 |
-| ETHOS → Antigravity managed_include | 在 `~/.gemini/AGENTS.md` 维护 `global-ethos` 区块单行 `@[Global Ethos](~/.claude/skills/global/ETHOS.md)`（旧 `global-common` 原地升级），块外保留本机规则，运行时实时内联零截断 | 2026-12-18 Windows PS 5.1/7 隔离回归通过；Linux 待实机复验 |
+| ETHOS → Antigravity antigravity_rules_dir | 在 `~/.gemini/config/rules/` 生成按 `## ` 节切分的 `claude-skills-ethos-*.md`（`trigger: always_on`，每片 `< 24,000` 字节），并从 `~/.gemini/AGENTS.md` 自动剥离旧受管块（保留 `cpu005` 等本机事实或删空壳） | 2026-12-18 Windows PS 5.1/7 隔离回归与 `agy 1.5.32` 实机多文件顺序零截断验证通过；Linux 待实机复验 |
 | Antigravity skills.json 清单 | 维护 `~/.gemini/config/skills.json` 本仓 `include_only`（含已叠加的 `local_skills`），保留其他条目，畸形 JSON 或重复本仓条目报冲突；跨版本快照原地替换路径 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机验证通过；2026-11-26 新增 `session-log`；2026-12-16 扩展 `releases/<hex>` 与 `-LegacySourcePaths` 原地替换及 `DuplicateRepoEntry` 冲突保护；2026-12-18 扩展 `releases/<hex>-<8hex>` 与 `local_skills` 纳管及仓外配置自动发现，PS 5.1/7 隔离回归通过，Linux 待实机复验 |
 | Windows 只读版本快照部署与回退 | `deploy_skills.ps1` 导出不含 `.git` 的只读快照、支持仓外 `<RuntimeRoot>/sync.local.json` 与 `local_skills` 真实只读叠加及 v1 确定性 SHA-256 指纹命名、fail-closed 切换 `~/.claude/skills` 联接、自动刷新四端、按 `-KeepReleases` 清理旧版并支持按 `-TargetHead` 幂等回退 | 2026-12-16 初版 PS 5.1/7 隔离回归通过；2026-12-18 补齐 `local_skills` 叠加、v1 指纹跨语言对齐与仓外配置查找，Windows PowerShell 5.1 与 PowerShell 7 隔离回归（`scripts/test_deploy_skills.ps1`、`scripts/test_sync_rules.ps1`）全项通过；下游 `ensure_claude_skills_deploy.mjs` 对齐与实机迁移由父卡 TODOHUB-1085 接续 |
 | 同 task 跨 host session upsert | task ID 不变，记录 host history，私有传输后更新同一文件 | 需先定传输层 |

@@ -106,7 +106,7 @@
 - [global/ETHOS.md](global/ETHOS.md) 是跨客户端全局规则的唯一维护源，承载全局合伙人宪章
   `Ethos`（人类编辑母本位于 Obsidian 主库 `1-Zettelkasten/2201-4 Ethos.md`，通过确定性脚本
   `python scripts/compile_ethos.py` 提取正文、将双链浓缩为极短 `[[编号]]` 索引、拼接末尾跨端机械约定，
-  并内置 CRLF + Antigravity 标记块 `< 24,000` UTF-8 字节门禁；可用 `--check` 校验同步状态）。
+  并内置 Antigravity 按 `## ` 节切分后每片 `< 24,000` UTF-8 字节门禁与总体积门禁；可用 `--check` 校验同步状态）。
   四个客户端用不同的薄适配读取同一正文：
   - Claude：`~/.claude/CLAUDE.md` 导入 `skills/global/CLAUDE.md`，后者只含
     `@ETHOS.md`；机器特有内容可继续放在用户级文件的导入行下面。
@@ -117,18 +117,19 @@
   - Codex：同步器只替换 `~/.codex/AGENTS.md` 的
     `<!-- BEGIN/END claude_skills:global-ethos -->` 标记区块（遇到单段合法旧标记
     `claude_skills:global-common` 时原地平滑升级替换），块外本机规则原样保留。
-  - Antigravity：同步器在 `~/.gemini/AGENTS.md` 的
-    `<!-- BEGIN/END claude_skills:global-ethos -->` 标记区块内维护单行原生内联
-    `@[Global Ethos](~/.claude/skills/global/ETHOS.md)`（`managed_include` 模式，同样支持旧标记
-    `global-common` 原地升级），块外本机规则原样保留；日常改 `ETHOS.md` 后下一轮自动生效，无需重跑同步，
-    `Doctor` 负责检查入口完整。
+  - Antigravity：同步器以 `antigravity_rules_dir` 模式将 `global/ETHOS.md` 按二级标题 `## `
+    边界确定性切分为 `~/.gemini/config/rules/claude-skills-ethos-*.md`（`trigger: always_on`，
+    默认单分片打包上限 18,000 字节，远低于 Antigravity 单文件 24,000 字节硬截断上限，共享全局 20,000
+    token 规则预算），与机器私有 `~/.gemini/AGENTS.md` 彻底物理分家。升级同步时自动从
+    `~/.gemini/AGENTS.md` 剥离旧 `global-ethos`/`global-common` 受管区块（完整保留块外机器私有规则；
+    纯受管空壳则直接删除），并在分片数收缩时自动清理带受管标记的多余旧分片（同目录其他未受管规则绝不误删）。
   - Hermes（Lightsail 上的常驻助手）不归本仓同步器管：规则正文由私有仓的脚本从管理机推进
     它的 `SOUL.md`，skills 没有同步。接入评估与方案见
     [docs/sync-design.md](docs/sync-design.md) §10。
 - 首次接线或 `ETHOS.md` 更新后，用新 task 验证实际加载；Cursor 如未立即刷新，执行 Reload
   Window 后在 Settings → Rules 确认 `claude-skills-ethos` 出现在用户规则中。
 - 规则投影与 skill 链接分别计数。同步器遇到畸形标记、新旧标记并存、目录/reparse target，或同名但没有
-  管理标记的目标 Cursor 文件时只报冲突，不覆盖。编译校验与 Windows 隔离回归可运行：
+  管理标记的目标 Cursor / Antigravity 规则文件时只报冲突，不覆盖。编译校验与 Windows 隔离回归可运行：
 
   ```powershell
   python scripts/compile_ethos.py --check

@@ -47,9 +47,11 @@
         },
         {
           "client": "antigravity",
-          "path": "~/.gemini/AGENTS.md",
-          "mode": "managed_include",
-          "include_line": "@[Global Ethos](~/.claude/skills/global/ETHOS.md)"
+          "path": "~/.gemini/config/rules",
+          "file_prefix": "claude-skills-ethos",
+          "max_shard_bytes": 18000,
+          "legacy_block_paths": ["~/.gemini/AGENTS.md"],
+          "mode": "antigravity_rules_dir"
         }
       ]
     }

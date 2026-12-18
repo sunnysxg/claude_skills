@@ -299,18 +299,34 @@ render_cursor_rule() {
   } >"$output_path"
 }
 
-inspect_managed_rule() {
+render_antigravity_rule_shard() {
   local name="$1"
-  local mode="$2"
-  local target_path="$3"
-  local source_path="$4"
-  local source_rel="$5"
-  local legacy_exact="$6"
-  local legacy_names_csv="$7"
-  local begin_marker end_marker begin_count end_count begin_line end_line
-  local scratch_dir expected_path expected_block normalized_existing normalized_expected
-  local legacy_name leg_begin leg_end leg_begin_count leg_end_count leg_begin_line leg_end_line
-  local has_any_legacy=false has_malformed_legacy=false valid_legacy_count=0 matched_legacy_name=""
+  local source_path="$2"
+  local source_rel="$3"
+  local part_num="$4"
+  local total_parts="$5"
+  local newline_name="$6"
+  local output_path="$7"
+  local block_path="$8"
+  local newline=$'\n'
+  [[ "$newline_name" == "crlf" ]] && newline=$'\r\n'
+
+  render_managed_block "$name" "$source_path" "$newline_name" "$block_path"
+  {
+    printf '%s' "---${newline}"
+    printf '%s' "trigger: always_on${newline}"
+    printf '%s' "description: \"Global rules generated from claude_skills/${source_rel} (part ${part_num}/${total_parts})\"${newline}"
+    printf '%s' "---${newline}"
+    cat -- "$block_path"
+    printf '%s' "$newline"
+  } >"$output_path"
+}
+
+assert_source_marker_hygiene() {
+  local name="$1"
+  local source_path="$2"
+  local legacy_names_csv="$3"
+  local begin_marker end_marker legacy_name leg_begin leg_end
   local -a legacy_name_arr=()
 
   begin_marker="$(managed_begin_marker "$name")"
@@ -331,6 +347,180 @@ inspect_managed_rule() {
       [[ "$(count_marker_lines "$source_path" "$leg_end")" == "0" ]] ||
         die "managed rule source contains legacy end marker: $name -> $legacy_name"
     done
+  fi
+}
+
+compute_antigravity_shards_json() {
+  local name="$1"
+  local source_path="$2"
+  local max_shard_bytes="$3"
+  local hard_limit_bytes=24000
+
+  [[ "$max_shard_bytes" =~ ^[0-9]+$ ]] ||
+    die "invalid max_shard_bytes ($max_shard_bytes) for $name"
+  ((max_shard_bytes >= 200 && max_shard_bytes < hard_limit_bytes)) ||
+    die "invalid max_shard_bytes ($max_shard_bytes) for $name: must be between 200 and $((hard_limit_bytes - 1))"
+
+  jq -Rs \
+    --arg name "$name" \
+    --argjson max_bytes "$max_shard_bytes" \
+    --argjson hard_limit "$hard_limit_bytes" '
+    def block_bytes($body):
+      ("<!-- BEGIN claude_skills:" + $name + " -->\r\n" +
+       ($body | sub("\n+$"; "") | gsub("\n"; "\r\n")) +
+       "\r\n<!-- END claude_skills:" + $name + " -->\r\n") | utf8bytelength;
+
+    (gsub("\r\n"; "\n") | gsub("\r"; "\n") | sub("\n+$"; "")) as $norm |
+    if ($norm | length) == 0 then error("managed rule source is empty") else . end |
+    (
+      reduce ($norm | split("\n")[]) as $line (
+        {sections: [], cur: [], in_fence: false, f_char: "", f_len: 0};
+        ([ $line | capture("^[ \t]*(?<m>`{3,}|~{3,})") ][0]) as $fm |
+        if $fm != null then
+          ($fm.m | .[0:1]) as $mc |
+          ($fm.m | length) as $ml |
+          (if (.in_fence | not) then
+            .in_fence = true | .f_char = $mc | .f_len = $ml
+          elif ($mc == .f_char and $ml >= .f_len) then
+            .in_fence = false
+          else . end) |
+          .cur += [$line]
+        elif ((.in_fence | not) and ($line | startswith("## ")) and ((.cur | length) > 0)) then
+          .sections += [(.cur | join("\n"))] |
+          .cur = [$line]
+        else
+          .cur += [$line]
+        end
+      ) |
+      if ((.cur | length) > 0) then .sections + [(.cur | join("\n"))] else .sections end
+    ) as $sections |
+    (
+      reduce $sections[] as $sec (
+        {shards: [], buf: ""};
+        (block_bytes($sec)) as $single |
+        if $single >= $hard_limit then
+          error("single section in managed rule " + $name + " expands to " + ($single | tostring) + " bytes (>= " + ($hard_limit | tostring) + ")")
+        elif (.buf == "") then
+          .buf = $sec
+        else
+          (.buf + "\n" + $sec) as $cand |
+          if (block_bytes($cand) <= $max_bytes) then
+            .buf = $cand
+          else
+            .shards += [(.buf | sub("\n+$"; ""))] |
+            .buf = $sec
+          end
+        end
+      ) |
+      if (.buf != "") then .shards + [(.buf | sub("\n+$"; ""))] else .shards end
+    ) as $shards |
+    if (($shards | length) == 0 or ($shards | length) > 99) then
+      error("unexpected Antigravity shard count")
+    else
+      $shards
+    end
+  ' "$source_path"
+}
+
+inspect_antigravity_rule_shard() {
+  local name="$1"
+  local target_path="$2"
+  local shard_source_path="$3"
+  local source_rel="$4"
+  local part_num="$5"
+  local total_parts="$6"
+  local allowed_names_csv="$7"
+  local scratch_dir expected_path expected_block normalized_existing normalized_expected
+  local marker_name m_begin m_end b_count e_count b_line e_line
+  local has_malformed=false valid_count=0 matched_name=""
+  local -a marker_arr=()
+  local -A checked_markers=()
+
+  if [[ ! -e "$target_path" && ! -L "$target_path" ]]; then
+    printf 'MissingFile\n'
+    return
+  fi
+  if [[ -L "$target_path" || -d "$target_path" || ! -f "$target_path" ]]; then
+    printf 'UnsafeTarget\n'
+    return
+  fi
+
+  scratch_dir="$(mktemp -d)"
+  expected_path="$scratch_dir/expected"
+  expected_block="$scratch_dir/block"
+  normalized_existing="$scratch_dir/existing.norm"
+  normalized_expected="$scratch_dir/expected.norm"
+  render_antigravity_rule_shard "$name" "$shard_source_path" "$source_rel" "$part_num" "$total_parts" \
+    "$(preferred_newline_name "$target_path")" "$expected_path" "$expected_block"
+  normalize_text_file "$target_path" "$normalized_existing"
+  normalize_text_file "$expected_path" "$normalized_expected"
+  if cmp -s -- "$normalized_existing" "$normalized_expected"; then
+    rm -rf -- "$scratch_dir"
+    printf 'Current\n'
+    return
+  fi
+  rm -rf -- "$scratch_dir"
+
+  if [[ -n "$allowed_names_csv" ]]; then
+    IFS=',' read -r -a marker_arr <<<"$allowed_names_csv"
+    for marker_name in "${marker_arr[@]}"; do
+      [[ -n "$marker_name" ]] || continue
+      [[ -z "${checked_markers[$marker_name]+x}" ]] || continue
+      checked_markers["$marker_name"]=1
+      m_begin="$(managed_begin_marker "$marker_name")"
+      m_end="$(managed_end_marker "$marker_name")"
+      b_count="$(count_marker_lines "$target_path" "$m_begin")"
+      e_count="$(count_marker_lines "$target_path" "$m_end")"
+      if [[ "$b_count" == "0" && "$e_count" == "0" ]]; then
+        continue
+      fi
+      if [[ "$b_count" == "1" && "$e_count" == "1" ]]; then
+        b_line="$(LC_ALL=C grep -nFx -- "$m_begin" <(sed 's/\r$//' "$target_path") | cut -d: -f1)"
+        e_line="$(LC_ALL=C grep -nFx -- "$m_end" <(sed 's/\r$//' "$target_path") | cut -d: -f1)"
+        if [[ -n "$b_line" && -n "$e_line" && "$b_line" -lt "$e_line" ]]; then
+          valid_count=$((valid_count + 1))
+          matched_name="$marker_name"
+        else
+          has_malformed=true
+        fi
+      else
+        has_malformed=true
+      fi
+    done
+  fi
+
+  if $has_malformed || ((valid_count > 1)); then
+    printf 'Malformed\n'
+  elif ((valid_count == 1)); then
+    if [[ "$matched_name" == "$name" ]]; then
+      printf 'Stale\n'
+    else
+      printf 'Legacy\n'
+    fi
+  else
+    printf 'UnmanagedFile\n'
+  fi
+}
+
+inspect_managed_rule() {
+  local name="$1"
+  local mode="$2"
+  local target_path="$3"
+  local source_path="$4"
+  local source_rel="$5"
+  local legacy_exact="$6"
+  local legacy_names_csv="$7"
+  local begin_marker end_marker begin_count end_count begin_line end_line
+  local scratch_dir expected_path expected_block normalized_existing normalized_expected
+  local legacy_name leg_begin leg_end leg_begin_count leg_end_count leg_begin_line leg_end_line
+  local has_any_legacy=false has_malformed_legacy=false valid_legacy_count=0 matched_legacy_name=""
+  local -a legacy_name_arr=()
+
+  assert_source_marker_hygiene "$name" "$source_path" "$legacy_names_csv"
+  begin_marker="$(managed_begin_marker "$name")"
+  end_marker="$(managed_end_marker "$name")"
+  if [[ -n "$legacy_names_csv" ]]; then
+    IFS=',' read -r -a legacy_name_arr <<<"$legacy_names_csv"
   fi
 
   if [[ ! -e "$target_path" && ! -L "$target_path" ]]; then
@@ -377,7 +567,7 @@ inspect_managed_rule() {
     return
   fi
 
-  [[ "$mode" == "managed_block" || "$mode" == "managed_include" ]] || die "unsupported managed rule mode: $mode"
+  [[ "$mode" == "managed_block" ]] || die "unsupported managed rule mode: $mode"
   if [[ -n "$legacy_exact" ]]; then
     local legacy_actual
     legacy_actual="$(sed 's/\r$//' "$target_path")"
@@ -461,12 +651,13 @@ inspect_managed_rule() {
   fi
 }
 
-inspect_legacy_cursor_rule() {
+inspect_legacy_managed_file() {
   local legacy_path="$1"
-  local legacy_names_csv="$2"
-  local legacy_name leg_begin leg_end leg_begin_count leg_end_count leg_begin_line leg_end_line
+  local allowed_names_csv="$2"
+  local marker_name leg_begin leg_end leg_begin_count leg_end_count leg_begin_line leg_end_line
   local has_malformed=false valid_count=0
-  local -a legacy_name_arr=()
+  local -a marker_name_arr=()
+  local -A checked_markers=()
 
   if [[ ! -e "$legacy_path" && ! -L "$legacy_path" ]]; then
     printf 'Absent\n'
@@ -477,12 +668,14 @@ inspect_legacy_cursor_rule() {
     return
   fi
 
-  if [[ -n "$legacy_names_csv" ]]; then
-    IFS=',' read -r -a legacy_name_arr <<<"$legacy_names_csv"
-    for legacy_name in "${legacy_name_arr[@]}"; do
-      [[ -n "$legacy_name" ]] || continue
-      leg_begin="$(managed_begin_marker "$legacy_name")"
-      leg_end="$(managed_end_marker "$legacy_name")"
+  if [[ -n "$allowed_names_csv" ]]; then
+    IFS=',' read -r -a marker_name_arr <<<"$allowed_names_csv"
+    for marker_name in "${marker_name_arr[@]}"; do
+      [[ -n "$marker_name" ]] || continue
+      [[ -z "${checked_markers[$marker_name]+x}" ]] || continue
+      checked_markers["$marker_name"]=1
+      leg_begin="$(managed_begin_marker "$marker_name")"
+      leg_end="$(managed_end_marker "$marker_name")"
       leg_begin_count="$(count_marker_lines "$legacy_path" "$leg_begin")"
       leg_end_count="$(count_marker_lines "$legacy_path" "$leg_end")"
       if [[ "$leg_begin_count" == "0" && "$leg_end_count" == "0" ]]; then
@@ -511,6 +704,126 @@ inspect_legacy_cursor_rule() {
   fi
 }
 
+inspect_and_render_legacy_block_strip() {
+  local legacy_path="$1"
+  local allowed_names_csv="$2"
+  local stripped_output_path="$3"
+  local marker_name leg_begin leg_end leg_begin_count leg_end_count leg_begin_line leg_end_line
+  local has_malformed=false valid_count=0 matched_begin="" matched_end="" newline_name last_byte
+  local -a marker_name_arr=()
+  local -A checked_markers=()
+
+  if [[ ! -e "$legacy_path" && ! -L "$legacy_path" ]]; then
+    printf 'Absent\n'
+    return
+  fi
+  if [[ -L "$legacy_path" || -d "$legacy_path" || ! -f "$legacy_path" ]]; then
+    printf 'LegacyUnmanagedSkipped\n'
+    return
+  fi
+
+  if [[ -n "$allowed_names_csv" ]]; then
+    IFS=',' read -r -a marker_name_arr <<<"$allowed_names_csv"
+    for marker_name in "${marker_name_arr[@]}"; do
+      [[ -n "$marker_name" ]] || continue
+      [[ -z "${checked_markers[$marker_name]+x}" ]] || continue
+      checked_markers["$marker_name"]=1
+      leg_begin="$(managed_begin_marker "$marker_name")"
+      leg_end="$(managed_end_marker "$marker_name")"
+      leg_begin_count="$(count_marker_lines "$legacy_path" "$leg_begin")"
+      leg_end_count="$(count_marker_lines "$legacy_path" "$leg_end")"
+      if [[ "$leg_begin_count" == "0" && "$leg_end_count" == "0" ]]; then
+        continue
+      fi
+      if [[ "$leg_begin_count" == "1" && "$leg_end_count" == "1" ]]; then
+        leg_begin_line="$(LC_ALL=C grep -nFx -- "$leg_begin" <(sed 's/\r$//' "$legacy_path") | cut -d: -f1)"
+        leg_end_line="$(LC_ALL=C grep -nFx -- "$leg_end" <(sed 's/\r$//' "$legacy_path") | cut -d: -f1)"
+        if [[ -n "$leg_begin_line" && -n "$leg_end_line" && "$leg_begin_line" -lt "$leg_end_line" ]]; then
+          valid_count=$((valid_count + 1))
+          matched_begin="$leg_begin"
+          matched_end="$leg_end"
+        else
+          has_malformed=true
+        fi
+      else
+        has_malformed=true
+      fi
+    done
+  fi
+
+  if $has_malformed || ((valid_count > 1)); then
+    printf 'Malformed\n'
+    return
+  fi
+  if ((valid_count == 0)); then
+    printf 'Absent\n'
+    return
+  fi
+
+  newline_name="$(preferred_newline_name "$legacy_path")"
+  last_byte=""
+  if [[ -s "$legacy_path" ]]; then
+    last_byte="$(tail -c 1 -- "$legacy_path" | od -An -t u1 | tr -d '[:space:]')"
+  fi
+
+  local strip_kind
+  strip_kind="$(
+    awk -v begin="$matched_begin" -v end="$matched_end" -v nl_mode="$newline_name" -v last_b="$last_byte" -v out="$stripped_output_path" '
+      BEGIN {
+        eol = (nl_mode == "crlf") ? "\r\n" : "\n"
+        b_idx = 0
+        e_idx = 0
+      }
+      {
+        line = $0
+        sub(/\r$/, "", line)
+        lines[NR] = line
+        if (b_idx == 0 && line == begin) b_idx = NR
+        else if (b_idx > 0 && e_idx == 0 && line == end) e_idx = NR
+      }
+      END {
+        before_has = 0
+        for (i = 1; i < b_idx; i++) {
+          if (lines[i] ~ /[^[:space:]]/) { before_has = 1; break }
+        }
+        after_has = 0
+        for (i = e_idx + 1; i <= NR; i++) {
+          if (lines[i] ~ /[^[:space:]]/) { after_has = 1; break }
+        }
+        if (!before_has && !after_has) {
+          print "LegacyCleanup"
+          exit 0
+        }
+        last_before = b_idx - 1
+        while (last_before >= 1 && lines[last_before] == "") last_before--
+        first_after = e_idx + 1
+        while (first_after <= NR && lines[first_after] == "") first_after++
+        ended_with_nl = (last_b == "10")
+
+        printf "" > out
+        if (before_has && !after_has) {
+          for (i = 1; i <= last_before; i++) printf "%s%s", lines[i], eol >> out
+        } else if (!before_has && after_has) {
+          for (i = first_after; i <= NR; i++) {
+            if (i < NR || ended_with_nl) printf "%s%s", lines[i], eol >> out
+            else printf "%s", lines[i] >> out
+          }
+        } else {
+          for (i = 1; i <= last_before; i++) printf "%s%s", lines[i], eol >> out
+          printf "%s", eol >> out
+          for (i = first_after; i <= NR; i++) {
+            if (i < NR || ended_with_nl) printf "%s%s", lines[i], eol >> out
+            else printf "%s", lines[i] >> out
+          }
+        }
+        close(out)
+        print "LegacyBlockStrip"
+      }
+    ' "$legacy_path"
+  )"
+  printf '%s\n' "$strip_kind"
+}
+
 render_managed_rule_target() {
   local name="$1"
   local mode="$2"
@@ -519,6 +832,8 @@ render_managed_rule_target() {
   local source_path="$5"
   local source_rel="$6"
   local output_path="$7"
+  local part_num="${8:-1}"
+  local total_parts="${9:-1}"
   local scratch_dir block_path newline_name begin_marker end_marker replace_begin replace_end legacy_name
 
   newline_name="$(preferred_newline_name "$target_path")"
@@ -529,6 +844,13 @@ render_managed_rule_target() {
 
   if [[ "$mode" == "cursor_mdc" ]]; then
     render_cursor_rule "$name" "$source_path" "$source_rel" "$newline_name" "$output_path" "$block_path"
+    rm -f -- "$block_path"
+    return
+  fi
+
+  if [[ "$mode" == "antigravity_rules_dir" ]]; then
+    render_antigravity_rule_shard "$name" "$source_path" "$source_rel" "$part_num" "$total_parts" \
+      "$newline_name" "$output_path" "$block_path"
     rm -f -- "$block_path"
     return
   fi
@@ -991,6 +1313,7 @@ done
 fi
 
 declare -a rule_names=()
+declare -a rule_marker_names=()
 declare -a rule_clients=()
 declare -a rule_modes=()
 declare -a rule_sources=()
@@ -998,10 +1321,13 @@ declare -a rule_source_rels=()
 declare -a rule_targets=()
 declare -a rule_legacy=()
 declare -a rule_states=()
+declare -a rule_part_nums=()
+declare -a rule_total_parts=()
 declare -a legacy_cleanup_names=()
 declare -a legacy_cleanup_clients=()
 declare -a legacy_cleanup_targets=()
 declare -a legacy_cleanup_states=()
+declare -a legacy_cleanup_staged=()
 declare -A seen_rule_targets=()
 
 declare -a rule_temp_files=()
@@ -1017,13 +1343,16 @@ if $manage_rules; then
     all((.managed_rules // [])[];
       ((.legacy_names == null) or ((.legacy_names | type == "array") and all(.legacy_names[]; type == "string"))) and
       all((.targets // [])[];
-        (.legacy_paths == null) or ((.legacy_paths | type == "array") and all(.legacy_paths[]; type == "string"))
+        ((.legacy_paths == null) or ((.legacy_paths | type == "array") and all(.legacy_paths[]; type == "string"))) and
+        ((.legacy_block_paths == null) or ((.legacy_block_paths | type == "array") and all(.legacy_block_paths[]; type == "string"))) and
+        ((.file_prefix == null) or (.file_prefix | type == "string")) and
+        ((.max_shard_bytes == null) or (.max_shard_bytes | type == "number"))
       )
     )
   ' "$manifest_path" >/dev/null ||
-    die "managed_rules legacy_names/legacy_paths must be arrays of strings"
+    die "managed_rules target fields (legacy_names/legacy_paths/legacy_block_paths/file_prefix/max_shard_bytes) have invalid types"
 
-  while IFS=$'\x1f' read -r rule_name rule_source rule_platforms rule_legacy_names target_client target_value rule_mode legacy_exact include_line legacy_paths_csv; do
+  while IFS=$'\x1f' read -r rule_name rule_source rule_platforms rule_legacy_names target_client target_value rule_mode legacy_exact file_prefix max_shard_bytes legacy_paths_csv legacy_block_paths_csv; do
     [[ -n "$rule_name" ]] || continue
     [[ "$rule_name" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] ||
       die "invalid managed rule name: $rule_name"
@@ -1056,7 +1385,7 @@ if $manage_rules; then
     done
     $platform_selected || continue
 
-    [[ "$rule_mode" == "managed_block" || "$rule_mode" == "managed_include" || "$rule_mode" == "cursor_mdc" ]] ||
+    [[ "$rule_mode" == "managed_block" || "$rule_mode" == "cursor_mdc" || "$rule_mode" == "antigravity_rules_dir" ]] ||
       die "unsupported managed rule mode: $rule_name -> $rule_mode"
     rule_source_path="$(expand_path "$rule_source" "$source_root")"
     [[ "$rule_source_path" == "$source_root/"* ]] ||
@@ -1064,34 +1393,119 @@ if $manage_rules; then
     [[ -f "$rule_source_path" ]] ||
       die "managed rule source not found: $rule_name -> $rule_source_path"
 
-    effective_source_path="$rule_source_path"
-    if [[ "$rule_mode" == "managed_include" ]]; then
-      [[ -n "$include_line" ]] || die "managed_include target must declare include_line: $rule_name -> $target_client"
-      include_tmp="$(mktemp)"
-      rule_temp_files+=("$include_tmp")
-      printf '%s\n' "$include_line" >"$include_tmp"
-      effective_source_path="$include_tmp"
-    fi
-
     rule_target_path="$(expand_path "$target_value" "$repo_root")"
     [[ "$rule_target_path" != "$source_root" && "$rule_target_path" != "$source_root/"* ]] ||
-      die "refusing to manage a rule file inside the source repository: $rule_target_path"
-    [[ -z "${seen_rule_targets[$rule_target_path]+x}" ]] ||
-      die "duplicate managed rule target path: $rule_target_path"
-    seen_rule_targets["$rule_target_path"]=1
-    rule_state="$(inspect_managed_rule "$rule_name" "$rule_mode" "$rule_target_path" \
-      "$effective_source_path" "$rule_source" "$legacy_exact" "$rule_legacy_names")"
+      die "refusing to manage a rule target inside the source repository: $rule_target_path"
 
-    rule_names+=("$rule_name")
-    rule_clients+=("$target_client")
-    rule_modes+=("$rule_mode")
-    rule_sources+=("$effective_source_path")
-    rule_source_rels+=("$rule_source")
-    rule_targets+=("$rule_target_path")
-    rule_legacy+=("$legacy_exact")
-    rule_states+=("$rule_state")
+    allowed_markers_csv="$rule_name"
+    if [[ -n "$rule_legacy_names" ]]; then
+      allowed_markers_csv="${rule_name},${rule_legacy_names}"
+    fi
 
-    if [[ "$rule_mode" == "cursor_mdc" && -n "$legacy_paths_csv" ]]; then
+    declare -a target_protected_paths=("$rule_target_path")
+
+    if [[ "$rule_mode" == "antigravity_rules_dir" ]]; then
+      assert_source_marker_hygiene "$rule_name" "$rule_source_path" "$rule_legacy_names"
+      if [[ -z "${file_prefix//[[:space:]]/}" ]]; then
+        file_prefix="claude-skills-${rule_name}"
+      fi
+      [[ "$file_prefix" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] ||
+        die "invalid Antigravity rule file_prefix: $file_prefix"
+      [[ -n "$max_shard_bytes" ]] || max_shard_bytes="18000"
+
+      dir_prefix_key="${rule_target_path}::${file_prefix}"
+      [[ -z "${seen_rule_targets[$dir_prefix_key]+x}" ]] ||
+        die "duplicate Antigravity rules dir + file_prefix target: $rule_target_path ($file_prefix)"
+      seen_rule_targets["$dir_prefix_key"]=1
+
+      if [[ -L "$rule_target_path" || ( -e "$rule_target_path" && ! -d "$rule_target_path" ) ]]; then
+        rule_names+=("$rule_name")
+        rule_marker_names+=("$rule_name")
+        rule_clients+=("$target_client")
+        rule_modes+=("$rule_mode")
+        rule_sources+=("$rule_source_path")
+        rule_source_rels+=("$rule_source")
+        rule_targets+=("$rule_target_path")
+        rule_legacy+=("")
+        rule_states+=("UnsafeTarget")
+        rule_part_nums+=("1")
+        rule_total_parts+=("1")
+      else
+        shards_json="$(compute_antigravity_shards_json "$rule_name" "$rule_source_path" "$max_shard_bytes")"
+        total_shards="$(jq 'length' <<<"$shards_json")"
+        total_label="$(printf '%02d' "$total_shards")"
+        declare -A desired_shard_names=()
+
+        for ((s_idx = 0; s_idx < total_shards; s_idx += 1)); do
+          part_num=$((s_idx + 1))
+          part_label="$(printf '%02d' "$part_num")"
+          shard_filename="${file_prefix}-${part_label}.md"
+          desired_shard_names["$shard_filename"]=1
+          shard_target_path="${rule_target_path}/${shard_filename}"
+          [[ -z "${seen_rule_targets[$shard_target_path]+x}" ]] ||
+            die "duplicate managed rule target path: $shard_target_path"
+          seen_rule_targets["$shard_target_path"]=1
+          target_protected_paths+=("$shard_target_path")
+
+          shard_tmp="$(mktemp)"
+          rule_temp_files+=("$shard_tmp")
+          jq -r --argjson i "$s_idx" '.[$i]' <<<"$shards_json" >"$shard_tmp"
+
+          shard_state="$(inspect_antigravity_rule_shard "$rule_name" "$shard_target_path" "$shard_tmp" \
+            "$rule_source" "$part_num" "$total_shards" "$allowed_markers_csv")"
+
+          rule_names+=("${rule_name}[${part_label}/${total_label}]")
+          rule_marker_names+=("$rule_name")
+          rule_clients+=("$target_client")
+          rule_modes+=("$rule_mode")
+          rule_sources+=("$shard_tmp")
+          rule_source_rels+=("$rule_source")
+          rule_targets+=("$shard_target_path")
+          rule_legacy+=("")
+          rule_states+=("$shard_state")
+          rule_part_nums+=("$part_num")
+          rule_total_parts+=("$total_shards")
+        done
+
+        if [[ -d "$rule_target_path" ]]; then
+          while IFS= read -r existing_child; do
+            [[ -n "$existing_child" ]] || continue
+            child_base="$(basename -- "$existing_child")"
+            [[ "$child_base" =~ ^${file_prefix}-[0-9]+\.md$ ]] || continue
+            [[ -z "${desired_shard_names[$child_base]+x}" ]] || continue
+            extra_state="$(inspect_legacy_managed_file "$existing_child" "$allowed_markers_csv")"
+            if [[ "$extra_state" != "Absent" ]]; then
+              legacy_cleanup_names+=("$rule_name")
+              legacy_cleanup_clients+=("$target_client")
+              legacy_cleanup_targets+=("$existing_child")
+              legacy_cleanup_states+=("$extra_state")
+              legacy_cleanup_staged+=("")
+            fi
+          done < <(find "$rule_target_path" -mindepth 1 -maxdepth 1 | LC_ALL=C sort)
+        fi
+        unset desired_shard_names
+      fi
+    else
+      [[ -z "${seen_rule_targets[$rule_target_path]+x}" ]] ||
+        die "duplicate managed rule target path: $rule_target_path"
+      seen_rule_targets["$rule_target_path"]=1
+      rule_state="$(inspect_managed_rule "$rule_name" "$rule_mode" "$rule_target_path" \
+        "$rule_source_path" "$rule_source" "$legacy_exact" "$rule_legacy_names")"
+
+      rule_names+=("$rule_name")
+      rule_marker_names+=("$rule_name")
+      rule_clients+=("$target_client")
+      rule_modes+=("$rule_mode")
+      rule_sources+=("$rule_source_path")
+      rule_source_rels+=("$rule_source")
+      rule_targets+=("$rule_target_path")
+      rule_legacy+=("$legacy_exact")
+      rule_states+=("$rule_state")
+      rule_part_nums+=("1")
+      rule_total_parts+=("1")
+    fi
+
+    if [[ -n "$legacy_paths_csv" ]]; then
       declare -A seen_legacy_paths=()
       IFS=',' read -r -a legacy_path_values <<<"$legacy_paths_csv"
       for raw_legacy_path in "${legacy_path_values[@]}"; do
@@ -1100,20 +1514,53 @@ if $manage_rules; then
         expanded_legacy_path="$(expand_path "$raw_legacy_path" "$repo_root")"
         [[ "$expanded_legacy_path" != "$source_root" && "$expanded_legacy_path" != "$source_root/"* ]] ||
           die "refusing to inspect legacy rule path inside the source repository: $expanded_legacy_path"
-        [[ "$expanded_legacy_path" != "$rule_target_path" ]] ||
-          die "legacy rule path must differ from target path: $expanded_legacy_path"
+        for prot_p in "${target_protected_paths[@]}"; do
+          [[ "$expanded_legacy_path" != "$prot_p" ]] ||
+            die "legacy rule path must differ from target path: $expanded_legacy_path"
+        done
         [[ -z "${seen_legacy_paths[$expanded_legacy_path]+x}" ]] || continue
         seen_legacy_paths["$expanded_legacy_path"]=1
-        legacy_state="$(inspect_legacy_cursor_rule "$expanded_legacy_path" "$rule_legacy_names")"
+        legacy_state="$(inspect_legacy_managed_file "$expanded_legacy_path" "$allowed_markers_csv")"
         if [[ "$legacy_state" != "Absent" ]]; then
           legacy_cleanup_names+=("$rule_name")
           legacy_cleanup_clients+=("$target_client")
           legacy_cleanup_targets+=("$expanded_legacy_path")
           legacy_cleanup_states+=("$legacy_state")
+          legacy_cleanup_staged+=("")
         fi
       done
       unset seen_legacy_paths
     fi
+
+    if [[ -n "$legacy_block_paths_csv" ]]; then
+      declare -A seen_legacy_block_paths=()
+      IFS=',' read -r -a legacy_block_path_values <<<"$legacy_block_paths_csv"
+      for raw_lb_path in "${legacy_block_path_values[@]}"; do
+        [[ -n "${raw_lb_path//[[:space:]]/}" ]] ||
+          die "managed rule target legacy_block_paths contains empty path: $rule_name -> $target_client"
+        expanded_lb_path="$(expand_path "$raw_lb_path" "$repo_root")"
+        [[ "$expanded_lb_path" != "$source_root" && "$expanded_lb_path" != "$source_root/"* ]] ||
+          die "refusing to inspect legacy block rule path inside the source repository: $expanded_lb_path"
+        for prot_p in "${target_protected_paths[@]}"; do
+          [[ "$expanded_lb_path" != "$prot_p" ]] ||
+            die "legacy block rule path must differ from target path: $expanded_lb_path"
+        done
+        [[ -z "${seen_legacy_block_paths[$expanded_lb_path]+x}" ]] || continue
+        seen_legacy_block_paths["$expanded_lb_path"]=1
+        stripped_tmp="$(mktemp)"
+        rule_temp_files+=("$stripped_tmp")
+        lb_state="$(inspect_and_render_legacy_block_strip "$expanded_lb_path" "$allowed_markers_csv" "$stripped_tmp")"
+        if [[ "$lb_state" != "Absent" ]]; then
+          legacy_cleanup_names+=("$rule_name")
+          legacy_cleanup_clients+=("$target_client")
+          legacy_cleanup_targets+=("$expanded_lb_path")
+          legacy_cleanup_states+=("$lb_state")
+          legacy_cleanup_staged+=("$stripped_tmp")
+        fi
+      done
+      unset seen_legacy_block_paths
+    fi
+    unset target_protected_paths
   done < <(
     jq -r '
       (.managed_rules // [])[] as $rule |
@@ -1127,8 +1574,10 @@ if $manage_rules; then
         .path,
         .mode,
         (.legacy_exact_content // ""),
-        (.include_line // ""),
-        ((.legacy_paths // []) | join(","))
+        (.file_prefix // ""),
+        (if .max_shard_bytes == null then "" else (.max_shard_bytes | tostring) end),
+        ((.legacy_paths // []) | join(",")),
+        ((.legacy_block_paths // []) | join(","))
       ] |
       join("\u001f")
     ' "$manifest_path"
@@ -1203,13 +1652,15 @@ for index in "${!rule_names[@]}"; do
         mkdir -p -- "$target_parent"
         temp_path="$(mktemp "$target_parent/.managed-rule.XXXXXX")"
         render_managed_rule_target \
-          "${rule_names[$index]}" \
+          "${rule_marker_names[$index]}" \
           "${rule_modes[$index]}" \
           "$state" \
           "$target_path" \
           "${rule_sources[$index]}" \
           "${rule_source_rels[$index]}" \
-          "$temp_path"
+          "$temp_path" \
+          "${rule_part_nums[$index]}" \
+          "${rule_total_parts[$index]}"
         if [[ -f "$target_path" ]]; then
           chmod --reference="$target_path" "$temp_path"
         fi
@@ -1244,6 +1695,27 @@ for index in "${!legacy_cleanup_names[@]}"; do
       else
         rm -f -- "$target_path"
         echo "$prefix removed legacy managed file -> $target_path"
+        rule_changes=$((rule_changes + 1))
+      fi
+      ;;
+    LegacyBlockStrip)
+      if [[ "$command_name" == "doctor" ]]; then
+        echo "$prefix LEGACYBLOCKSTRIP -> $target_path"
+        rule_missing_or_stale=$((rule_missing_or_stale + 1))
+      elif $dry_run; then
+        echo "$prefix would strip legacy managed block (preserving local content) -> $target_path"
+        rule_changes=$((rule_changes + 1))
+      elif $block_rule_writes; then
+        echo "$prefix not updated because managed-rule preflight found a conflict -> $target_path"
+      else
+        target_parent="$(dirname -- "$target_path")"
+        temp_path="$(mktemp "$target_parent/.legacy-strip.XXXXXX")"
+        cp -- "${legacy_cleanup_staged[$index]}" "$temp_path"
+        if [[ -f "$target_path" ]]; then
+          chmod --reference="$target_path" "$temp_path"
+        fi
+        mv -f -- "$temp_path" "$target_path"
+        echo "$prefix stripped legacy managed block (preserved local content) -> $target_path"
         rule_changes=$((rule_changes + 1))
       fi
       ;;

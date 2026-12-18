@@ -153,11 +153,14 @@ try {
     $cursorPath = Join-Path $tempRoot "cursor\rules\claude-skills-ethos.mdc"
     $legacyCursorPath = Join-Path $tempRoot "cursor\rules\claude-skills-common.mdc"
     $codexPath = Join-Path $tempRoot "codex\AGENTS.md"
-    $agyRulePath = Join-Path $tempRoot "antigravity\AGENTS.md"
+    $agyRulesDir = Join-Path $tempRoot "antigravity\config\rules"
+    $agyShard1Path = Join-Path $agyRulesDir "claude-skills-ethos-01.md"
+    $agyShard2Path = Join-Path $agyRulesDir "claude-skills-ethos-02.md"
+    $agyShard3Path = Join-Path $agyRulesDir "claude-skills-ethos-03.md"
+    $legacyAgyAgentsPath = Join-Path $tempRoot "antigravity\AGENTS.md"
     $agySkillsJsonPath = Join-Path $tempRoot "antigravity\config\skills.json"
     $manifestPath = Join-Path $tempRoot "manifest.json"
     $localConfigPath = Join-Path $tempRoot "local.json"
-    $agyIncludeLine = "@[Global Ethos](~/.claude/skills/global/ETHOS.md)"
 
     $cjkRule = "- " + [char]0x89C4 + [char]0x5219 + [char]0x4E00
     $newCjkRule = "- " + [char]0x65B0 + [char]0x89C4 + [char]0x5219
@@ -209,9 +212,11 @@ try {
                     },
                     [ordered]@{
                         client = "antigravity"
-                        path = $agyRulePath
-                        mode = "managed_include"
-                        include_line = $agyIncludeLine
+                        path = $agyRulesDir
+                        file_prefix = "claude-skills-ethos"
+                        max_shard_bytes = 260
+                        legacy_block_paths = @($legacyAgyAgentsPath)
+                        mode = "antigravity_rules_dir"
                     }
                 )
             }
@@ -241,39 +246,40 @@ try {
     Assert-True ($result.ExitCode -eq 0) "dry-run should succeed: $($result.Output)"
     Assert-True (-not (Test-Path -LiteralPath $cursorPath)) "dry-run must not create Cursor rule"
     Assert-True (-not (Test-Path -LiteralPath $codexPath)) "dry-run must not create Codex rule"
-    Assert-True (-not (Test-Path -LiteralPath $agyRulePath)) "dry-run must not create Antigravity rule"
+    Assert-True (-not (Test-Path -LiteralPath $agyShard1Path)) "dry-run must not create Antigravity rule shard"
 
     $result = Invoke-SyncRules -Command Doctor
     Assert-True ($result.ExitCode -eq 1) "Doctor should fail while rule targets are missing"
 
     $result = Invoke-SyncRules -Command Sync
-    Assert-True ($result.ExitCode -eq 0) "initial Sync should create all rule targets"
+    Assert-True ($result.ExitCode -eq 0) "initial Sync should create all rule targets: $($result.Output)"
     $cursorContent = [System.IO.File]::ReadAllText($cursorPath)
     $codexContent = [System.IO.File]::ReadAllText($codexPath)
-    $agyRuleContent = [System.IO.File]::ReadAllText($agyRulePath)
+    $agyRuleContent = [System.IO.File]::ReadAllText($agyShard1Path)
     Assert-True ($cursorContent.StartsWith("---`n")) "Cursor rule must start with MDC frontmatter"
     Assert-True ($cursorContent.Contains("description: Global rules generated from claude_skills/global/ETHOS.md")) "Cursor rule frontmatter must reference global/ETHOS.md"
     Assert-True ($cursorContent.Contains("alwaysApply: true")) "Cursor rule must always apply"
     Assert-True ($cursorContent.Contains("<!-- BEGIN claude_skills:global-ethos -->")) "Cursor rule must contain managed markers"
     Assert-True ($codexContent.Contains($cjkRule)) "Codex block must contain ETHOS body"
-    Assert-True ($agyRuleContent.Contains($agyIncludeLine)) "Antigravity rule must contain live include line"
-    Assert-True (-not $agyRuleContent.Contains($cjkRule)) "Antigravity managed_include must not duplicate ETHOS body"
+    Assert-True ($agyRuleContent.StartsWith("---`ntrigger: always_on`n")) "Antigravity rule shard must start with always_on frontmatter"
+    Assert-True ($agyRuleContent.Contains("description: `"Global rules generated from claude_skills/global/ETHOS.md (part 1/1)`"")) "Antigravity rule shard frontmatter must record source and part 1/1"
+    Assert-True ($agyRuleContent.Contains($cjkRule)) "Antigravity modular rule shard must contain ETHOS body"
 
     $cursorHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cursorPath).Hash
     $codexHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash
-    $agyHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $agyRulePath).Hash
+    $agyHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $agyShard1Path).Hash
     $cursorTime = (Get-Item -LiteralPath $cursorPath).LastWriteTimeUtc
     $codexTime = (Get-Item -LiteralPath $codexPath).LastWriteTimeUtc
-    $agyTime = (Get-Item -LiteralPath $agyRulePath).LastWriteTimeUtc
+    $agyTime = (Get-Item -LiteralPath $agyShard1Path).LastWriteTimeUtc
     Start-Sleep -Milliseconds 1100
     $result = Invoke-SyncRules -Command Sync
     Assert-True ($result.ExitCode -eq 0) "second Sync should succeed"
     Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $cursorPath).Hash -eq $cursorHash) "second Sync must not change Cursor content"
     Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash -eq $codexHash) "second Sync must not change Codex content"
-    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $agyRulePath).Hash -eq $agyHash) "second Sync must not change Antigravity content"
+    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $agyShard1Path).Hash -eq $agyHash) "second Sync must not change Antigravity shard content"
     Assert-True ((Get-Item -LiteralPath $cursorPath).LastWriteTimeUtc -eq $cursorTime) "second Sync must not rewrite Cursor file"
     Assert-True ((Get-Item -LiteralPath $codexPath).LastWriteTimeUtc -eq $codexTime) "second Sync must not rewrite Codex file"
-    Assert-True ((Get-Item -LiteralPath $agyRulePath).LastWriteTimeUtc -eq $agyTime) "second Sync must not rewrite Antigravity file"
+    Assert-True ((Get-Item -LiteralPath $agyShard1Path).LastWriteTimeUtc -eq $agyTime) "second Sync must not rewrite Antigravity shard file"
 
     $begin = "<!-- BEGIN claude_skills:global-ethos -->"
     $end = "<!-- END claude_skills:global-ethos -->"
@@ -283,7 +289,7 @@ try {
     $prefix = "local prefix with trailing spaces  `r`n`r`n"
     $suffix = "`r`n`r`nlocal suffix with trailing spaces  "
     Write-Utf8 $codexPath ($prefix + $block.Replace("`n", "`r`n") + $suffix)
-    Write-Utf8 $agyRulePath ($prefix + "$begin`r`nstale include`r`n$end" + $suffix)
+    Write-Utf8 $agyShard1Path "---`ntrigger: always_on`n---`n$begin`nstale shard body`n$end`n"
     Write-Utf8 $ethosPath "# Ethos v2`n`n$newCjkRule`n"
 
     $result = Invoke-SyncRules -Command Doctor
@@ -291,52 +297,135 @@ try {
     $result = Invoke-SyncRules -Command Sync
     Assert-True ($result.ExitCode -eq 0) "Sync should update stale generated rules: $($result.Output)"
     $updatedCodex = [System.IO.File]::ReadAllText($codexPath)
-    $updatedAgy = [System.IO.File]::ReadAllText($agyRulePath)
+    $updatedAgy = [System.IO.File]::ReadAllText($agyShard1Path)
     Assert-True ($updatedCodex.StartsWith($prefix)) "Codex prefix outside managed block must be preserved"
     Assert-True ($updatedCodex.EndsWith($suffix)) "Codex suffix outside managed block must be preserved"
     Assert-True ($updatedCodex.Contains($newCjkRule)) "Codex managed body must update from ETHOS"
-    Assert-True ($updatedAgy.StartsWith($prefix)) "Antigravity prefix outside managed_include block must be preserved"
-    Assert-True ($updatedAgy.EndsWith($suffix)) "Antigravity suffix outside managed_include block must be preserved"
-    Assert-True ($updatedAgy.Contains($agyIncludeLine)) "Antigravity managed_include block must restore include_line"
+    Assert-True ($updatedAgy.Contains("trigger: always_on")) "Antigravity shard must retain always_on frontmatter"
+    Assert-True ($updatedAgy.Contains($newCjkRule)) "Antigravity shard must update from ETHOS"
 
     # -------------------------------------------------------------------------
-    # Legacy upgrade: global-common -> global-ethos in-place replacement (Codex & Antigravity)
-    # and safe cleanup of legacy managed Cursor file (claude-skills-common.mdc)
+    # Legacy upgrade & decoupling:
+    # - Codex: global-common -> global-ethos in-place replacement
+    # - Cursor: safe cleanup of legacy managed claude-skills-common.mdc
+    # - Antigravity: migrate legacy global-common / global-ethos block OUT of
+    #   ~/.gemini/AGENTS.md into ~/.gemini/config/rules/claude-skills-ethos-*.md,
+    #   preserving machine-private content (e.g. wuying cpu005) or removing
+    #   managed-only ~/.gemini/AGENTS.md (e.g. SeraCC).
     # -------------------------------------------------------------------------
     $legacyBegin = "<!-- BEGIN claude_skills:global-common -->"
     $legacyEnd = "<!-- END claude_skills:global-common -->"
     if (Test-Path -LiteralPath $cursorPath) { Remove-Item -LiteralPath $cursorPath -Force }
+    if (Test-Path -LiteralPath $agyShard1Path) { Remove-Item -LiteralPath $agyShard1Path -Force }
     Write-Utf8 $legacyCursorPath "---`ndescription: Global rules generated from claude_skills/global/COMMON.md`nalwaysApply: true`n---`n$legacyBegin`n# Old Common`n$legacyEnd`n"
     Write-Utf8 $codexPath ($prefix + "$legacyBegin`r`n# Old Common`r`n$legacyEnd" + $suffix)
-    Write-Utf8 $agyRulePath ($prefix + "$legacyBegin`r`n@[Global Common Rules](~/.claude/skills/global/COMMON.md)`r`n$legacyEnd" + $suffix)
+    Write-Utf8 $legacyAgyAgentsPath ($prefix + "$legacyBegin`r`n@[Global Common Rules](~/.claude/skills/global/COMMON.md)`r`n$legacyEnd" + $suffix)
 
     $result = Invoke-SyncRules -Command Doctor
-    Assert-True ($result.ExitCode -eq 1) "Doctor should fail while legacy global-common blocks and legacy Cursor file remain"
+    Assert-True ($result.ExitCode -eq 1) "Doctor should fail while legacy blocks and legacy Cursor file remain"
 
     $legacyCodexHashBeforeDry = (Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash
-    $legacyAgyHashBeforeDry = (Get-FileHash -Algorithm SHA256 -LiteralPath $agyRulePath).Hash
+    $legacyAgyHashBeforeDry = (Get-FileHash -Algorithm SHA256 -LiteralPath $legacyAgyAgentsPath).Hash
     $result = Invoke-SyncRules -Command Sync -DryRun
     Assert-True ($result.ExitCode -eq 0) "DryRun legacy upgrade should succeed: $($result.Output)"
     Assert-True (Test-Path -LiteralPath $legacyCursorPath -PathType Leaf) "DryRun must not remove legacy managed Cursor rule"
     Assert-True (-not (Test-Path -LiteralPath $cursorPath)) "DryRun must not create new Cursor rule"
+    Assert-True (-not (Test-Path -LiteralPath $agyShard1Path)) "DryRun must not create new Antigravity rule shard"
     Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $codexPath).Hash -eq $legacyCodexHashBeforeDry) "DryRun must not modify Codex legacy block"
-    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $agyRulePath).Hash -eq $legacyAgyHashBeforeDry) "DryRun must not modify Antigravity legacy block"
+    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $legacyAgyAgentsPath).Hash -eq $legacyAgyHashBeforeDry) "DryRun must not modify Antigravity legacy AGENTS.md"
 
     $result = Invoke-SyncRules -Command Sync
-    Assert-True ($result.ExitCode -eq 0) "Sync should smoothly upgrade global-common -> global-ethos: $($result.Output)"
+    Assert-True ($result.ExitCode -eq 0) "Sync should smoothly upgrade global-common -> global-ethos and decouple Antigravity AGENTS.md: $($result.Output)"
     Assert-True (Test-Path -LiteralPath $cursorPath -PathType Leaf) "new claude-skills-ethos.mdc must be created"
     Assert-True (-not (Test-Path -LiteralPath $legacyCursorPath)) "legacy managed claude-skills-common.mdc must be removed"
+    Assert-True (Test-Path -LiteralPath $agyShard1Path -PathType Leaf) "new Antigravity claude-skills-ethos-01.md must be created"
     $upgradedCodex = [System.IO.File]::ReadAllText($codexPath)
-    $upgradedAgy = [System.IO.File]::ReadAllText($agyRulePath)
+    $strippedAgyAgents = [System.IO.File]::ReadAllText($legacyAgyAgentsPath)
     Assert-True ($upgradedCodex.StartsWith($prefix) -and $upgradedCodex.EndsWith($suffix)) "legacy Codex upgrade must preserve local prefix and suffix"
     Assert-True ($upgradedCodex.Contains($begin) -and $upgradedCodex.Contains($end) -and $upgradedCodex.Contains($newCjkRule)) "legacy Codex upgrade must contain single global-ethos block with new body"
     Assert-True (-not $upgradedCodex.Contains($legacyBegin) -and -not $upgradedCodex.Contains($legacyEnd)) "legacy Codex upgrade must not leave global-common markers behind"
-    Assert-True ($upgradedAgy.StartsWith($prefix) -and $upgradedAgy.EndsWith($suffix)) "legacy Antigravity upgrade must preserve local prefix and suffix"
-    Assert-True ($upgradedAgy.Contains($begin) -and $upgradedAgy.Contains($end) -and $upgradedAgy.Contains($agyIncludeLine)) "legacy Antigravity upgrade must contain single global-ethos include block"
-    Assert-True (-not $upgradedAgy.Contains($legacyBegin) -and -not $upgradedAgy.Contains($legacyEnd)) "legacy Antigravity upgrade must not leave global-common markers behind"
+    Assert-True ($strippedAgyAgents -ceq ("local prefix with trailing spaces  `r`n`r`nlocal suffix with trailing spaces  ")) "Antigravity legacy AGENTS.md strip must preserve exact local prefix/suffix including trailing spaces"
+    Assert-True (-not $strippedAgyAgents.Contains("claude_skills:")) "Antigravity legacy AGENTS.md must have zero managed markers left"
 
     $result = Invoke-SyncRules -Command Doctor
-    Assert-True ($result.ExitCode -eq 0) "Doctor must pass after global-common -> global-ethos upgrade: $($result.Output)"
+    Assert-True ($result.ExitCode -eq 0) "Doctor must pass after decoupling Antigravity AGENTS.md: $($result.Output)"
+
+    # Wuying cpu005 scenario: local header + trailing global-ethos managed_include block -> strip block, keep cpu005 intact & untouched on re-Sync
+    $wuyingCpu005Local = "# Local Facts`n`n## cpu005`n`n- SSH target: xgsun@10.101.1.5`n- Proxy: 127.0.0.1:7897`n"
+    Write-Utf8 $legacyAgyAgentsPath ($wuyingCpu005Local + "`n$begin`n@[Global Ethos](~/.claude/skills/global/ETHOS.md)`n$end`n")
+    $result = Invoke-SyncRules -Command Doctor
+    Assert-True ($result.ExitCode -eq 1) "Doctor must flag lingering global-ethos block inside ~/.gemini/AGENTS.md"
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 0) "Sync must strip global-ethos block from ~/.gemini/AGENTS.md preserving cpu005: $($result.Output)"
+    Assert-True (([System.IO.File]::ReadAllText($legacyAgyAgentsPath)) -ceq $wuyingCpu005Local) "cpu005 local facts in ~/.gemini/AGENTS.md must remain byte-for-byte intact"
+    $wuyingAgyMtime = (Get-Item -LiteralPath $legacyAgyAgentsPath).LastWriteTimeUtc
+    Start-Sleep -Milliseconds 1100
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 0) "subsequent Sync with pure machine-private ~/.gemini/AGENTS.md must succeed"
+    Assert-True ((Get-Item -LiteralPath $legacyAgyAgentsPath).LastWriteTimeUtc -eq $wuyingAgyMtime) "pure machine-private ~/.gemini/AGENTS.md must never be rewritten on subsequent Sync"
+    Assert-True (-not $result.Output.Contains("SKIP:")) "pure machine-private ~/.gemini/AGENTS.md must not emit noisy SKIP warnings"
+
+    # SeraCC scenario: managed-only ~/.gemini/AGENTS.md (no local content outside block) -> removed cleanly
+    Write-Utf8 $legacyAgyAgentsPath "$begin`r`n@[Global Ethos](~/.claude/skills/global/ETHOS.md)`r`n$end`r`n"
+    $result = Invoke-SyncRules -Command Doctor
+    Assert-True ($result.ExitCode -eq 1) "Doctor must flag managed-only legacy ~/.gemini/AGENTS.md"
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 0) "Sync must delete managed-only legacy ~/.gemini/AGENTS.md: $($result.Output)"
+    Assert-True (-not (Test-Path -LiteralPath $legacyAgyAgentsPath)) "managed-only legacy ~/.gemini/AGENTS.md must be deleted so no empty rule file remains"
+
+    # Malformed markers in ~/.gemini/AGENTS.md must fail-closed with CONFLICT and zero partial writes
+    Write-Utf8 $legacyAgyAgentsPath ($wuyingCpu005Local + "`n$begin`nmissing end marker`n")
+    $malformedAgyAgentsHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $legacyAgyAgentsPath).Hash
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 1) "malformed markers in legacy ~/.gemini/AGENTS.md must fail-closed"
+    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $legacyAgyAgentsPath).Hash -eq $malformedAgyAgentsHash) "malformed legacy ~/.gemini/AGENTS.md must never be modified or deleted"
+    Remove-Item -LiteralPath $legacyAgyAgentsPath -Force
+
+    # -------------------------------------------------------------------------
+    # Multi-shard Antigravity splitting (max_shard_bytes = 260), fenced code
+    # block `## ` preservation, stale shard cleanup, and unmanaged file safety
+    # -------------------------------------------------------------------------
+    $multiSectionEthos = (
+        "# Ethos Title`n`nIntro line.`n`n" +
+        "## Section One`n`n``````markdown`n## Not A Split Heading Inside Fence`n```````nBody one padding text.`n`n" +
+        "## Section Two`n`nBody two with enough padding text so Section Two plus Section Three exceeds the 260-byte shard packing threshold.`n`n" +
+        "## Section Three`n`nBody three with enough padding text so Section Two plus Section Three exceeds the 260-byte shard packing threshold.`n"
+    )
+    Write-Utf8 $ethosPath $multiSectionEthos
+    $userCustomAgyRule = Join-Path $agyRulesDir "my-personal-rule.md"
+    $unmanagedNumberedAgyRule = Join-Path $agyRulesDir "claude-skills-ethos-99.md"
+    Write-Utf8 $userCustomAgyRule "---`ntrigger: always_on`n---`nMy personal rule`n"
+    Write-Utf8 $unmanagedNumberedAgyRule "---`ntrigger: always_on`n---`nUnmanaged numbered file without markers`n"
+
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 0) "multi-shard Sync should create 3 Antigravity rule shards: $($result.Output)"
+    Assert-True ((Test-Path -LiteralPath $agyShard1Path -PathType Leaf) -and
+        (Test-Path -LiteralPath $agyShard2Path -PathType Leaf) -and
+        (Test-Path -LiteralPath $agyShard3Path -PathType Leaf)) "all 3 Antigravity shards (-01, -02, -03) must exist"
+    $s1Text = [System.IO.File]::ReadAllText($agyShard1Path)
+    $s2Text = [System.IO.File]::ReadAllText($agyShard2Path)
+    $s3Text = [System.IO.File]::ReadAllText($agyShard3Path)
+    Assert-True ($s1Text.Contains("(part 1/3)") -and $s1Text.Contains("## Section One") -and $s1Text.Contains("## Not A Split Heading Inside Fence")) "shard 01 must keep fenced ## together with Section One"
+    Assert-True ($s2Text.Contains("(part 2/3)") -and $s2Text.Contains("## Section Two")) "shard 02 must contain Section Two"
+    Assert-True ($s3Text.Contains("(part 3/3)") -and $s3Text.Contains("## Section Three")) "shard 03 must contain Section Three"
+    Assert-True ((Test-Path -LiteralPath $userCustomAgyRule -PathType Leaf) -and (Test-Path -LiteralPath $unmanagedNumberedAgyRule -PathType Leaf)) "unrelated and unmanaged rule files in ~/.gemini/config/rules must remain untouched"
+
+    # Shrink ETHOS back to 1 shard -> managed -02 and -03 must be flagged by Doctor and removed by Sync, while unmanaged -99 stays
+    Write-Utf8 $ethosPath "# Ethos v2`n`n$newCjkRule`n"
+    $result = Invoke-SyncRules -Command Doctor
+    Assert-True ($result.ExitCode -eq 1) "Doctor must flag stale extra Antigravity shards (-02, -03) after ETHOS shrinks"
+    $result = Invoke-SyncRules -Command Sync -DryRun
+    Assert-True ($result.ExitCode -eq 0) "DryRun shard shrink should succeed"
+    Assert-True ((Test-Path -LiteralPath $agyShard2Path -PathType Leaf) -and (Test-Path -LiteralPath $agyShard3Path -PathType Leaf)) "DryRun must not delete stale Antigravity shards"
+    $result = Invoke-SyncRules -Command Sync
+    Assert-True ($result.ExitCode -eq 0) "Sync must clean up stale managed Antigravity shards (-02, -03): $($result.Output)"
+    Assert-True ((Test-Path -LiteralPath $agyShard1Path -PathType Leaf) -and
+        (-not (Test-Path -LiteralPath $agyShard2Path)) -and
+        (-not (Test-Path -LiteralPath $agyShard3Path))) "managed stale shards -02 and -03 must be deleted while -01 updates to (part 1/1)"
+    Assert-True ((Test-Path -LiteralPath $userCustomAgyRule -PathType Leaf) -and (Test-Path -LiteralPath $unmanagedNumberedAgyRule -PathType Leaf)) "unmanaged files in ~/.gemini/config/rules must never be deleted during shard cleanup"
+    Remove-Item -LiteralPath $unmanagedNumberedAgyRule -Force
+    $result = Invoke-SyncRules -Command Doctor
+    Assert-True ($result.ExitCode -eq 0) "Doctor must pass after stale shard cleanup: $($result.Output)"
 
     # Lingering legacy managed Cursor file even when new file is current -> Doctor flags, Sync removes
     Write-Utf8 $legacyCursorPath "---`nalwaysApply: true`n---`n$legacyBegin`nold`n$legacyEnd`n"

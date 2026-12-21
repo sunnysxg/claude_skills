@@ -205,6 +205,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
 - 普通文件和真实目录永不覆盖。
 - 正确 junction 重复执行不变。
 - 指向错误位置的 junction 默认报冲突；只有显式 `-RepairLinks` 才替换链接本身。
+- `retired_skills` 声明已经从安装集合移除的名称。同步只移除所选客户端内、指向本仓同名技能的联接或符号链接，包括同一发布根内的历史快照。DryRun 展示待移除链接，Doctor 报告残留。同名真实目录和外部链接保留。Antigravity 随本仓清单更新，Claude 随发布快照切换。
 - 不自动删除 manifest 之外的目录，也没有 prune 行为。
 - 默认 `Scope=All`；`-Scope Skills` 只管理 skill 链接，`-Scope Rules` 只管理全局规则。
 - Cursor 规则只写专用的 `~/.cursor/rules/claude-skills-ethos.mdc`；若同名目标文件存在但没有

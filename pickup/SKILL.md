@@ -22,7 +22,7 @@ taskctl context current --json
 
 - `project.id` 不是 `local`、`workspacePath` 有值 → 已接入，拿这个 id 往下走
 - `project.id` 是 `local`（`workspacePath: null`），或 `taskctl` 根本不在 PATH → 这台机器/这个项目
-  还没接入，跳到「未接入时的临时线索」
+  还没接入，直接读交接文档并说明当前缺少看板待办
 - 退出码 3、`error.code = SERVICE_UNAVAILABLE` → **是服务没起，不是没接入**，两者不能混为一谈。按
   taskboard skill 跑一次 `board.ps1 ensure` 再重试；仍不通就明说「看板暂时读不到，以下不是现行待办
   事实」，不拿旧文件冒充最新状态
@@ -45,11 +45,6 @@ taskctl issue get <卡号> ; taskctl comment list <卡号>
 - `blocked` 一律不自行挪回 `todo`：其中可能有失败隔离下来只等人工的卡，手动挪会顶掉那个标记
 - `backlog` 里看到的想法不等于授权立项
 - 真要开工，回 taskboard skill 走认领流程（重读卡片带 `version` 挪 `in_progress`、进独立 worktree）
-
-### 未接入时的临时线索
-
-未接入看板的机器上，项目里可能还留着旧的 `_sxg/TODO.md`。这时可以读它、当线索用，并在汇报里说明
-来源是本地文件。已接入看板的项目上它已退役：不读、不更新、不拿它覆盖卡片状态。
 
 ## 再读交接文档
 

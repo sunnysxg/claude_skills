@@ -7,7 +7,7 @@ usage() {
 用法: render.sh -i INPUT.mmd [-o OUTPUT.png] [-w WIDTH] [-H HEIGHT] [-s SCALE]
 
 默认输出与输入同名 .png。
-默认：宽 2400、高 2400、scale 2（puppeteer 像素倍率；旧默认 1200x900@1x 图过小难读）。
+默认尺寸 2400、scale 2。支持 --size 的 CLI 使用宽和高中较大的值。
 EOF
 }
 
@@ -36,6 +36,12 @@ fi
 
 if [[ ! -f "$INPUT" ]]; then
   echo "输入文件不存在: $INPUT" >&2
+  exit 1
+fi
+
+if [[ ! "$WIDTH" =~ ^[1-9][0-9]{0,4}$ || ! "$HEIGHT" =~ ^[1-9][0-9]{0,4}$ ]] ||
+    ((WIDTH > 20000 || HEIGHT > 20000)); then
+  echo "宽和高必须是 1 到 20000 之间的整数" >&2
   exit 1
 fi
 
@@ -80,48 +86,35 @@ _check_fonts() {
   fi
 }
 
-render_with_mmdc() {
-  local mmdc_bin="$1"
-  local env_prefix="${2:-}"
-
-  _check_fonts "${env_prefix:-}"
+render_diagram() {
+  local env_prefix="$1"
+  shift
+  local renderer=("$@")
+  local renderer_help size_args
+  _check_fonts "$env_prefix"
 
   if [[ -n "$env_prefix" ]]; then
-    # shellcheck disable=SC2086
-    LD_LIBRARY_PATH="${env_prefix}/lib:${LD_LIBRARY_PATH:-}" \
-      FONTCONFIG_FILE="${env_prefix}/etc/fonts/fonts.conf" \
-      "$mmdc_bin" \
-        -i "$INPUT" \
-        -o "$OUTPUT" \
-        -w "$WIDTH" \
-        -H "$HEIGHT" \
-        -s "$SCALE" \
-        -c "$CONFIG_FILE" \
-        -C "$CSS_FILE" \
-        -b white \
-        -q
-  else
-    "$mmdc_bin" \
-      -i "$INPUT" \
-      -o "$OUTPUT" \
-      -w "$WIDTH" \
-      -H "$HEIGHT" \
-      -s "$SCALE" \
-      -c "$CONFIG_FILE" \
-      -C "$CSS_FILE" \
-      -b white \
-      -q
+    renderer=(env "LD_LIBRARY_PATH=$env_prefix/lib:${LD_LIBRARY_PATH:-}"
+      "FONTCONFIG_FILE=$env_prefix/etc/fonts/fonts.conf" "${renderer[@]}")
   fi
+  renderer_help="$("${renderer[@]}" --help)" || return
+  if grep -qE '^[[:space:]]+--size[[:space:]]' <<<"$renderer_help"; then
+    size_args=(--size "$((WIDTH > HEIGHT ? WIDTH : HEIGHT))")
+  else
+    size_args=(-w "$WIDTH" -H "$HEIGHT")
+  fi
+  "${renderer[@]}" -i "$INPUT" -o "$OUTPUT" "${size_args[@]}" \
+    -s "$SCALE" -c "$CONFIG_FILE" -C "$CSS_FILE" -b white -q
 }
 
 # 显式本机覆盖优先，但不写入 Git。
 if [[ -n "${MMD_EXPLAIN_MMDC:-}" ]]; then
   if [[ -x "$MMD_EXPLAIN_MMDC" ]]; then
-    render_with_mmdc "$MMD_EXPLAIN_MMDC"
+    render_diagram "" "$MMD_EXPLAIN_MMDC"
     echo "$OUTPUT"
     exit 0
   elif command -v "$MMD_EXPLAIN_MMDC" >/dev/null 2>&1; then
-    render_with_mmdc "$(command -v "$MMD_EXPLAIN_MMDC")"
+    render_diagram "" "$(command -v "$MMD_EXPLAIN_MMDC")"
     echo "$OUTPUT"
     exit 0
   else
@@ -136,47 +129,27 @@ if command -v conda >/dev/null 2>&1 &&
   CONDA_PREFIX="$(conda run -n "$CONDA_ENV_NAME" bash -c 'echo "$CONDA_PREFIX"')"
   MMDC_BIN="$CONDA_PREFIX/bin/mmdc"
   if [[ -x "$MMDC_BIN" ]]; then
-    render_with_mmdc "$MMDC_BIN" "$CONDA_PREFIX"
+    render_diagram "$CONDA_PREFIX" "$MMDC_BIN"
     echo "$OUTPUT"
     exit 0
   fi
 fi
 
 if command -v mmdc >/dev/null 2>&1; then
-  if render_with_mmdc "$(command -v mmdc)"; then
+  if render_diagram "" "$(command -v mmdc)"; then
     echo "$OUTPUT"
     exit 0
   fi
 fi
 
 if command -v npx >/dev/null 2>&1; then
-  _check_fonts
-  npx -y @mermaid-js/mermaid-cli \
-    -i "$INPUT" \
-    -o "$OUTPUT" \
-    -w "$WIDTH" \
-    -H "$HEIGHT" \
-    -s "$SCALE" \
-    -c "$CONFIG_FILE" \
-    -C "$CSS_FILE" \
-    -b white \
-    -q
+  render_diagram "" npx -y @mermaid-js/mermaid-cli
   echo "$OUTPUT"
   exit 0
 fi
 
 if command -v pnpm >/dev/null 2>&1; then
-  _check_fonts
-  pnpm dlx @mermaid-js/mermaid-cli \
-    -i "$INPUT" \
-    -o "$OUTPUT" \
-    -w "$WIDTH" \
-    -H "$HEIGHT" \
-    -s "$SCALE" \
-    -c "$CONFIG_FILE" \
-    -C "$CSS_FILE" \
-    -b white \
-    -q
+  render_diagram "" pnpm dlx @mermaid-js/mermaid-cli
   echo "$OUTPUT"
   exit 0
 fi

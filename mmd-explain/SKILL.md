@@ -2,7 +2,7 @@
 name: mmd-explain
 description: >
   用 Mermaid 流程图/时序图直观解释项目结构、数据流、流程或概念，输出 .mmd 源文件并渲染为
-  PNG，放到项目的 _sxg/diagram/ 目录。用户要求画图解释、问某个东西怎么工作、或问题本身
+  PNG，放到项目的 docs/diagrams/ 目录。用户要求画图解释、问某个东西怎么工作、或问题本身
   适合用图示回答时使用。
 ---
 
@@ -13,7 +13,7 @@ description: >
 - 直接问（"`/mmd-explain` pipeline 是怎么跑的？"）
 - 指定输出目录（"`/mmd-explain` ... 放到 docs/diagrams/"）
 
-默认输出目录：**`_sxg/diagram/`**（相对于当前项目根）。
+默认输出目录：**`docs/diagrams/`**（相对于当前项目根）。保存同名 `.mmd` 源文件与 `.png` 成图，随项目文档纳入 Git。
 
 ---
 
@@ -64,8 +64,9 @@ description: >
 不要读取或执行另一个平台的安装步骤。首次使用、renderer 变化或渲染失败时先运行当前平台
 的 doctor。禁止裸调 `mmdc` / `npx`，否则会跳过公共字体 CSS、分辨率和环境探测。
 
-两个 renderer 共享默认值：视口 2400×2400、scale 2、白色背景。竖向深图若裁切，加大高度
-到 3200～4800；简单图嫌大可改 scale 1。
+两个 renderer 共享默认尺寸 2400、scale 2、白色背景。竖向深图可以提高高度参数到 3200～4800，
+简单图嫌大可用 scale 1。Mermaid CLI 12 及以上使用宽、高参数中较大的值作为成图的长边目标；
+早期 CLI 使用两个值分别设定渲染视口。
 
 渲染后必须查看 PNG。进程退出 0 不代表中文和 emoji 一定没有方框。
 

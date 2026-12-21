@@ -163,10 +163,11 @@ try {
     # Windows Chrome may emit --dump-dom on a native stream that PowerShell
     # classifies as stderr. Capture both streams, then trust the structured
     # result rather than the stream classification.
-    $dump = (
+    $dump = (& {
+        $ErrorActionPreference = "Continue"
         & $browser @browserArgs 2>&1 |
             ForEach-Object { $_.ToString() }
-    ) -join "`n"
+    }) -join "`n"
     $resultMatch = [regex]::Match($dump, 'data-result="([^"]+)"')
     Assert-True $resultMatch.Success "Browser did not return layout inspection data."
     $encodedResult = [System.Net.WebUtility]::HtmlDecode($resultMatch.Groups[1].Value)

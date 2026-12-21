@@ -6,7 +6,7 @@
 ## 1. 大小写与分词
 
 - 一律**全小写 snake_case**：目录、文件、frontmatter 字段、slug。
-  例：`llm_session_log/`、`qa_log.md`、`project_path`
+  例：`llm_session_log/`、`session_log.md`、`project_path`
 - 缩写也小写：`llm` 不写 `LLM`。
 - **例外一**：skill 名（= slash command 名）用 kebab-case——Claude Code 平台要求，
   name 字段只允许小写字母、数字、连字符。例：`session-log`、`mmd-explain`。
@@ -100,9 +100,8 @@ skill 读取时兼容两代命名，新写入一律用新规范。
 
 ## 12. 项目 TODO（已迁移）
 
-todo 创建约定随 todo_hub 项目维护：见 `~/Projects/todo_hub/todo_convention.md`
-（入口 `_sxg/inbox/` 一条一文件，事实源在中央看板；原 `_sxg/TODO.md` 语法退役，
-2026-08-14 Sarah 拍）。
+项目待办以中央看板为事实源，经 `taskboard` 创建和回写，约定见 `~/Projects/todo_hub/todo_convention.md`。
+服务不可达时按 `taskboard` 的指引先运行 `board.ps1 ensure` 后重试，仍不可达就在对话里报告待回写事项。
 
 ## 13. 项目决策记录
 

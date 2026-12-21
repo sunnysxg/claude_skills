@@ -2,6 +2,7 @@
   "version": 1,
   "supported_platforms": ["windows", "linux"],
   "source_root": ".",
+  "retired_skills": ["lq"],
   "native_clients": {
     "claude": "~/.claude/skills",
     "opencode": "~/.claude/skills"
@@ -117,17 +118,6 @@
     {
       "name": "leader",
       "source": "leader",
-      "platforms": ["windows", "linux"],
-      "targets": ["cursor", "codex", "antigravity"],
-      "compatibility": {
-        "cursor": "compatible",
-        "codex": "compatible",
-        "antigravity": "compatible"
-      }
-    },
-    {
-      "name": "lq",
-      "source": "lq",
       "platforms": ["windows", "linux"],
       "targets": ["cursor", "codex", "antigravity"],
       "compatibility": {

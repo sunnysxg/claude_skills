@@ -48,5 +48,5 @@ CJK 字体包较大，安装脚本不自动从 CDN 下载；传入已有字体�
 ~/.claude/skills/mmd-explain/scripts/render.sh -i "{in}.mmd" -o "{out}.png"
 ```
 
-可用 `-w`、`-H` 与 `-s` 覆盖默认 2400×2400@2。渲染后查看 PNG；doctor 或 renderer 的字体
-告警不能忽略。
+可用 `-w`、`-H` 与 `-s` 覆盖默认尺寸 2400、scale 2。CLI 支持 `--size` 时使用宽、高参数中较大的值
+作为成图的长边目标。渲染后查看 PNG；doctor 或 renderer 的字体告警不能忽略。

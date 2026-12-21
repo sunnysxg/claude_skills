@@ -145,31 +145,32 @@ if ($env:PUPPETEER_EXECUTABLE_PATH) {
     }
 }
 
-$scaleText = $Scale.ToString([System.Globalization.CultureInfo]::InvariantCulture)
-$renderArgs = @(
-    "-i", $inputFile,
-    "-o", $outputFile,
-    "-w", [string]$Width,
-    "-H", [string]$Height,
-    "-s", $scaleText,
-    "-c", $configFile,
-    "-C", $cssFile,
-    "-b", "white",
-    "-q"
-)
-
+$launcherArgs = @()
 if ($rendererKind -eq "npx") {
-    & $rendererCommand "-y" "@mermaid-js/mermaid-cli" @renderArgs
+    $launcherArgs = @("-y", "@mermaid-js/mermaid-cli")
 } elseif ($rendererKind -eq "pnpm") {
     $nodeDirectory = Split-Path -Parent $pnpmNodePath
     $pathEntries = @($env:PATH -split [System.IO.Path]::PathSeparator)
     if ($pathEntries -notcontains $nodeDirectory) {
         $env:PATH = "$nodeDirectory$([System.IO.Path]::PathSeparator)$env:PATH"
     }
-    & $rendererCommand "dlx" "@mermaid-js/mermaid-cli" @renderArgs
-} else {
-    & $rendererCommand @renderArgs
+    $launcherArgs = @("dlx", "@mermaid-js/mermaid-cli")
 }
+
+$rendererHelp = (& $rendererCommand @launcherArgs "--help") -join "`n"
+if ($LASTEXITCODE -ne 0) {
+    throw "Mermaid renderer help failed with exit code $LASTEXITCODE"
+}
+if ($rendererHelp -match '(?m)^\s+--size\s') {
+    $sizeArgs = @("--size", [string][Math]::Max($Width, $Height))
+} else {
+    $sizeArgs = @("-w", [string]$Width, "-H", [string]$Height)
+}
+$scaleText = $Scale.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+$renderArgs = @("-i", $inputFile, "-o", $outputFile) + $sizeArgs + @(
+    "-s", $scaleText, "-c", $configFile, "-C", $cssFile, "-b", "white", "-q"
+)
+& $rendererCommand @launcherArgs @renderArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Mermaid renderer failed with exit code $LASTEXITCODE"
 }

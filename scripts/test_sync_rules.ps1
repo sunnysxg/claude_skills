@@ -663,6 +663,34 @@ try {
     $result = Invoke-SyncRules -Command Doctor -Scope Skills -ScriptPathOverride $snapSyncScript -OmitLocalConfigPath
     Assert-True ($result.ExitCode -eq 0) "snapshot Doctor without -LocalConfigPath must pass: $($result.Output)"
 
+    # Retiring a skill removes only links to its old managed source.
+    $snapManifestPath = Join-Path $newHashedRelease "skills.manifest.json"
+    $snapManifest = Get-Content -LiteralPath $snapManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $snapManifest | Add-Member -NotePropertyName retired_skills -NotePropertyValue @("retired-demo", "private-demo")
+    Write-Utf8 $snapManifestPath ($snapManifest | ConvertTo-Json -Depth 10)
+    $oldSkill = Join-Path $oldPlainRelease "retired-demo"
+    Write-Utf8 (Join-Path $oldSkill "SKILL.md") "old skill"
+    $managedLink = Join-Path $snapCursorSkills "retired-demo"
+    New-Item -ItemType Junction -Path $managedLink -Target $oldSkill | Out-Null
+    $privateDirectory = Join-Path $snapCodexSkills "retired-demo"
+    Write-Utf8 (Join-Path $privateDirectory "SKILL.md") "private skill"
+    $externalSkill = Join-Path $tempRoot "outside\private-demo"
+    Write-Utf8 (Join-Path $externalSkill "SKILL.md") "external skill"
+    $externalLink = Join-Path $snapCursorSkills "private-demo"
+    New-Item -ItemType Junction -Path $externalLink -Target $externalSkill | Out-Null
+
+    $result = Invoke-SyncRules -Command Doctor -Scope Skills -ScriptPathOverride $snapSyncScript -OmitLocalConfigPath
+    Assert-True ($result.ExitCode -eq 1 -and $result.Output.Contains("Retired skill link remains")) "Doctor must flag old managed skill links"
+    $result = Invoke-SyncRules -Command Sync -DryRun -Scope Skills -ScriptPathOverride $snapSyncScript -OmitLocalConfigPath
+    Assert-True ($result.ExitCode -eq 0 -and $result.Output.Contains("Would remove retired skill link") -and (Test-Path -LiteralPath $managedLink)) "DryRun must leave the old managed link intact"
+    $result = Invoke-SyncRules -Command Sync -Scope Skills -ScriptPathOverride $snapSyncScript -OmitLocalConfigPath
+    Assert-True ($result.ExitCode -eq 0 -and -not (Test-Path -LiteralPath $managedLink)) "Sync must unlink the old managed skill"
+    Assert-True ((Test-Path -LiteralPath (Join-Path $oldSkill "SKILL.md")) -and
+        (Test-Path -LiteralPath (Join-Path $privateDirectory "SKILL.md")) -and
+        (Test-SamePath (Get-LinkTarget $externalLink) $externalSkill)) "Sync must preserve snapshots, private directories and external links"
+    $result = Invoke-SyncRules -Command Doctor -Scope Skills -ScriptPathOverride $snapSyncScript -OmitLocalConfigPath
+    Assert-True ($result.ExitCode -eq 0) "Doctor must pass after retirement"
+
     # Duplicate <12hex> + <12hex>-<8hex> in skills.json must report DuplicateRepoEntry CONFLICT
     Write-Utf8 $snapAgySkillsJson (@{
         entries = @(

@@ -1031,12 +1031,19 @@ declare -a op_roots=()
 declare -a op_names=()
 declare -a op_sources=()
 declare -a op_targets=()
+declare -a retirement_candidates=()
 declare -a manifest_op_clients=()
 declare -a manifest_op_targets=()
 declare -a manifest_op_includes=()
 declare -a antigravity_external_notes=()
 
 if $manage_skills; then
+retired_json="$(jq -c '.retired_skills // []' "$manifest_path")"
+jq -e 'type == "array" and all(.[]; type == "string" and test("^[a-z0-9][a-z0-9-]{0,63}$"))' \
+  <<<"$retired_json" >/dev/null || die "invalid retired skill names"
+mapfile -t retired_skills < <(jq -r '.[]' <<<"$retired_json")
+retirement_releases_root="$(get_releases_root_from_source "$source_root")"
+
 for client in "${selected_clients[@]}"; do
   unix_link_type="$(jq -r --arg client "$client" '.clients[$client].unix_link_type' "$manifest_path")"
   [[ "$unix_link_type" == "symlink" || "$unix_link_type" == "antigravity_skills_json" ]] ||
@@ -1240,6 +1247,7 @@ fi
 while IFS= read -r local_skill; do
   [[ -z "$local_skill" ]] && continue
   [[ -n "${canonical_skill_names[$local_skill]+x}" ]] ||
+    jq -e --arg name "$local_skill" 'index($name) != null' <<<"$retired_json" >/dev/null ||
     die "local config references an undeclared skill: $local_skill"
 done < <(jq -r '(.skills // {}) | keys[]' <<<"$local_json")
 
@@ -1291,6 +1299,10 @@ for client in "${selected_clients[@]}"; do
     manifest_op_includes+=("$include_json")
     continue
   fi
+
+  for name in "${retired_skills[@]}"; do
+    retirement_candidates+=("$client_root/$name")
+  done
 
   for index in "${!entry_names[@]}"; do
     IFS=',' read -r -a targets <<<"${entry_targets[$index]}"
@@ -1740,6 +1752,27 @@ created=0
 ok=0
 conflicts=0
 missing=0
+
+for target_path in "${retirement_candidates[@]}"; do
+  [[ -L "$target_path" ]] || continue
+  link_target="$(normalize_link_target "$target_path")"
+  [[ "${link_target##*/}" == "${target_path##*/}" ]] || continue
+  link_source_root="${link_target%/*}"
+  if [[ "$link_source_root" != "$source_root" ]]; then
+    [[ -n "$retirement_releases_root" &&
+      "$(get_releases_root_from_source "$link_source_root")" == "$retirement_releases_root" ]] || continue
+  fi
+
+  if [[ "$command_name" == "doctor" ]]; then
+    echo "Retired skill link remains: $target_path"
+    missing=$((missing + 1))
+  elif $dry_run; then
+    echo "Would remove retired skill link: $target_path"
+  else
+    unlink -- "$target_path"
+    echo "Removed retired skill link: $target_path"
+  fi
+done
 
 for index in "${!op_names[@]}"; do
   number=$((index + 1))

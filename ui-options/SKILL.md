@@ -18,10 +18,10 @@ description: >
 
 ## 产物与位置
 
-- 一页静态 HTML，放**项目草稿目录** `_sxg/artifacts/<卡号小写>/<slug>.html`（`_sxg/` 被 git
-  忽略；卡号里的 `-` 换成 `_`），如 `_sxg/artifacts/todohub_302/blocker_layout_options.html`。
-  没有卡的对话放 `_sxg/artifacts/<agent>_<12 位时间戳 YYYYMMDDHHMM>/<slug>.html`，看板给了具体
-  目录名就用它的。目录第一次写文件时才建。
+- 一页静态 HTML，放看板的 `<artifactsPath>/<卡号小写>/<slug>.html`，卡号里的 `-` 换成 `_`。
+  没有卡的对话放 `<artifactsPath>/<agent>_<12 位时间戳 YYYYMMDDHHMM>/<slug>.html`。优先使用看板
+  给出的完整目录，否则用 `taskctl context current` 或 `taskctl project list` 查项目的 `artifactsPath`。
+  第一次写文件时才建目录。缺少可写映射时，在对话里比较方案。
 - 草稿目录对「只读」会话同样可写（共同讨论预调研轮、评论回应只读轮、看板 AI 对话只读档），所以
   讨论卡可以带着对比页来讨论；目录之外仍然只读。约定原文见 todo_hub `todo_convention.md`
   「草稿目录」一节。
@@ -48,6 +48,6 @@ description: >
 
 ## 选定之后
 
-- 把方案名、她的选择与附加条件回写到卡片评论（拍板要回写卡片）；页面路径也写进去。
+- 把方案名、她的选择与附加条件回写到卡片评论，附 `./artifacts/<项目 id>/<目录名>/<slug>.html` 相对链接。
 - 有被否方案且下个会话可能再提的，按项目的决策记录约定（`conventions.md` §13）记一条。
 - 页面留在草稿目录不删；它不进 git，也不当验收材料。

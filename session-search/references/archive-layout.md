@@ -73,7 +73,3 @@ git_commits: [fc70cc2]
 
 - **create**：新条目在表头下方第一行（最新在上）
 - **update**：替换链接到同一 `{target_file}` 的行
-
-## 已废弃
-
-各项目 `{PROJECT}/_sxg/session_log/` — 勿再搜、勿再写。

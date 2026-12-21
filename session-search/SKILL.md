@@ -3,7 +3,7 @@ name: session-search
 description: >
   检索已归档的历史 agent session 摘要（关键词、项目、时间、未竟事项）。
   用户指向上次/最近的 agent 工作（最近的 session、上次那个 chat、接着上次、哪次改过），
-  且 CLAUDE.md、README、_sxg/ 等项目文档不足以回答时，先查归档再答。
+  且 AGENTS.md、README、docs/ 等项目文档不足以回答时，先查归档再答。
   仓库文档或源码能直接回答的问题、与历史 session 无关的新任务、handoff 交接待办，不用本 skill。
 ---
 
@@ -19,7 +19,7 @@ description: >
 **用** — 同时满足：
 
 - 用户话里指向**历史 agent 行为**（最近的 session、上次改的那个、之前 agent 做的、接着上次、哪次改过 X）
-- 快速扫过 `CLAUDE.md`、README、`_sxg/` 后，仍缺「谁什么时候做了什么、还有什么未竟」
+- 快速扫过 `AGENTS.md`、README、`docs/` 后，仍缺「谁什么时候做了什么、还有什么未竟」
 
 **不用**：
 

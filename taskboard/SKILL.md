@@ -214,10 +214,10 @@ prompt 的会话（她在桌面自己开的对话）读。交付评论的完整�
 `MATERIAL_DELIVERY_RULE`，与上面的 `REPLY_FORMAT_RULE` 分开维护；改文字先改来源。
 看板 prompt 已自带它，这里也覆盖她在桌面直接开的会话：
 
-普通调研结论直接写在评论；长文写成项目固定工作区 `_sxg/artifacts/<卡号小写且短横线换下划线>/` 下的 HTML，评论保留摘要和 `./artifacts/<项目 id>/<目录名>/<文件>.html` 相对链接，不为交付进 Git。本地 Markdown 路径不能代替阅读入口；项目工程文档和原理留档页仍按项目规则。
+普通调研结论直接写在评论；长文写成看板数据目录 `artifacts/<项目 id>/<卡号小写且短横线换下划线>/`（完整路径取 `taskctl project list` 里该项目的 `artifactsPath`）下的 HTML，评论保留摘要和 `./artifacts/<项目 id>/<目录名>/<文件>.html` 相对链接，不为交付进 Git。本地 Markdown 路径不能代替阅读入口；项目工程文档和原理留档页仍按项目规则。
 
 - **目录从项目映射取**：用 `taskctl context current` 或 `taskctl project list` 返回的对应项目
-  `workspacePath`，不从候选工作树的 cwd 推导；项目 id 用卡片的 `projectId`。例如卡号
+  `artifactsPath`，不从候选工作树的 cwd 推导；项目 id 用卡片的 `projectId`。例如卡号
   `CLAUDESKILLS-63` 的目录名是 `claudeskills_63`。自动轮以本轮实际授权和明确给出的目录为准；
   没有可用映射或写权限时，全文写进评论，不构造不可用链接。
 - **只有仓库改动才提交**：仅评论或 artifacts 网页不为提交新建仓内文件或空提交。有仓库代码、

@@ -39,7 +39,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File `
   -InputPath "{in}.mmd" -OutputPath "{out}.png"
 ```
 
-可用 `-Width`、`-Height` 和 `-Scale` 覆盖默认 2400×2400@2。脚本自动创建输出目录。
+可用 `-Width`、`-Height` 和 `-Scale` 覆盖默认尺寸 2400、scale 2。CLI 支持 `--size` 时使用
+宽、高参数中较大的值作为成图的长边目标。脚本自动创建输出目录。
 不要在 Windows 上运行 `.sh` 字体安装脚本。
 
 渲染后查看 PNG；缺字时先运行 doctor，再修本机字体或浏览器环境。

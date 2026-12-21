@@ -910,7 +910,7 @@ function Get-ReleasesRootFromSource {
     return $null
 }
 
-function Test-AntigravityRepoEntryMatch {
+function Test-ManagedSourceRoot {
     param(
         [Parameter(Mandatory)][string]$EntryPath,
         [Parameter(Mandatory)][string]$SourceRoot,
@@ -1033,7 +1033,7 @@ function Get-AntigravitySkillsJsonPlan {
         } catch {
             continue
         }
-        if (Test-AntigravityRepoEntryMatch `
+        if (Test-ManagedSourceRoot `
             -EntryPath $resolvedEntryPath `
             -SourceRoot $SourceRoot `
             -ReleasesRoot $releasesRoot `
@@ -1350,6 +1350,12 @@ if ($LegacySourcePaths -and $LegacySourcePaths.Count -gt 0) {
     }
 }
 $manageSkills = $Scope -in @("All", "Skills")
+$retiredSkills = @(Get-ObjectProperty $manifest "retired_skills" | Where-Object { $null -ne $_ })
+foreach ($name in $retiredSkills) {
+    if ($name -cnotmatch '^[a-z0-9][a-z0-9-]{0,63}$') {
+        throw "Invalid retired skill name: $name"
+    }
+}
 $manageRules = $Scope -in @("All", "Rules")
 $declaredEntries = @()
 $seenNames = @{}
@@ -1548,7 +1554,7 @@ if ($localConfig) {
     $localSkills = Get-ObjectProperty $localConfig "skills"
     if ($localSkills) {
         foreach ($localSkillName in @($localSkills.PSObject.Properties | ForEach-Object { $_.Name })) {
-            if (-not $canonicalSkillNames.ContainsKey($localSkillName)) {
+            if (-not $canonicalSkillNames.ContainsKey($localSkillName) -and $retiredSkills -notcontains $localSkillName) {
                 throw "Local config references an undeclared skill: $localSkillName"
             }
         }
@@ -1556,6 +1562,8 @@ if ($localConfig) {
 }
 
 $operations = @()
+$retirementCandidates = @()
+$releasesRoot = Get-ReleasesRootFromSource $sourceRoot
 $skillManifestPlans = @()
 $antigravityExternalNotes = @()
 if ($manageSkills) {
@@ -1608,6 +1616,10 @@ foreach ($clientName in $selectedClients) {
 
     if ($linkType -ne "junction") {
         throw "Unsupported windows_link_type for client ${clientName}: $linkType"
+    }
+
+    foreach ($name in $retiredSkills) {
+        $retirementCandidates += Join-Path $clientRoot $name
     }
 
     foreach ($entry in $declaredEntries) {
@@ -1940,6 +1952,25 @@ $ok = 0
 $conflicts = 0
 $missing = 0
 $index = 0
+
+foreach ($targetPath in $retirementCandidates) {
+    $existing = Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
+    if ($null -eq $existing) { continue }
+    $linkTarget = Get-LinkTarget $existing
+    if (-not $linkTarget -or (Split-Path -Leaf $linkTarget) -ine (Split-Path -Leaf $targetPath)) { continue }
+    if (-not (Test-ManagedSourceRoot -EntryPath (Split-Path -Parent $linkTarget) -SourceRoot $sourceRoot `
+        -ReleasesRoot $releasesRoot -NormalizedLegacyPaths $normalizedLegacySourcePaths)) { continue }
+
+    if ($Command -eq "Doctor") {
+        Write-Host "Retired skill link remains: $targetPath"
+        $missing += 1
+    } elseif ($DryRun) {
+        Write-Host "Would remove retired skill link: $targetPath"
+    } else {
+        Remove-ExistingLink $targetPath
+        Write-Host "Removed retired skill link: $targetPath"
+    }
+}
 
 foreach ($operation in $operations) {
     $index += 1

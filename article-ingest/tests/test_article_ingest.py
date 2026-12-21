@@ -73,13 +73,15 @@ class IngestTests(unittest.TestCase):
 
     def test_ingest_images_transcribes_assembles_and_writes(self):
         with tempfile.TemporaryDirectory() as td:
-            args = argparse.Namespace(url=URL, fetch="ssh:test", gate="local", no_lookup=True,
+            args = argparse.Namespace(url=URL, fetch="ssh:test", gate="local",
                                       verify_wait=-1, work=td, image_fetch="ssh:images")
             result = {**a.xhs_content(page(), URL), "via": "ssh:test"}
             image = b"\x89PNG\r\n\x1a\nimage"
             stored = {}
 
-            def create(spec, req, timeout):
+            def create(spec, req, timeout=1800):
+                if req["op"] == "lookup":
+                    return {"ok": True, "hits": []}
                 stored[req["path"]] = req["content"]
                 return {"ok": True, "status": "created"}
 
@@ -203,9 +205,11 @@ class IngestTests(unittest.TestCase):
 
     def test_ingest_download_failure_preserves_resume_location(self):
         with tempfile.TemporaryDirectory() as td:
-            args = argparse.Namespace(url=URL, fetch="ssh:test", gate="local", no_lookup=True,
+            args = argparse.Namespace(url=URL, fetch="ssh:test", gate="local",
                                       verify_wait=-1, work=td, image_fetch=None)
-            with patch.object(a, "attempt", return_value={**a.xhs_content(page(), URL), "via": "ssh:test"}), patch.object(a, "cmd_images", side_effect=a.Fail(1, {"status": "image_failed", "page": 2})):
+            with patch.object(a, "lookup", return_value=[]), \
+                    patch.object(a, "attempt", return_value={**a.xhs_content(page(), URL), "via": "ssh:test"}), \
+                    patch.object(a, "cmd_images", side_effect=a.Fail(1, {"status": "image_failed", "page": 2})):
                 with self.assertRaises(a.Fail) as failed:
                     a.cmd_ingest(args)
             self.assertEqual(failed.exception.payload["work_dir"], td)
@@ -214,27 +218,31 @@ class IngestTests(unittest.TestCase):
 
     def test_ingest_partial_write_resumes_without_fetching_again(self):
         with tempfile.TemporaryDirectory() as td:
-            args = argparse.Namespace(url=URL, fetch="ssh:test", gate="local", no_lookup=True,
+            args = argparse.Namespace(url=URL, fetch="ssh:test", gate="local",
                                       verify_wait=-1, work=td, image_fetch=None)
             result = {**a.xhs_content(page(images=0), URL), "via": "ssh:test"}
             stored = {}
             fail_ref = True
 
-            def create(spec, req, timeout):
+            def create(spec, req, timeout=1800):
+                if req["op"] == "lookup":
+                    return {"ok": True, "hits": list(stored)}
                 if req["path"].startswith("2-Zettelkasten") and fail_ref:
                     return {"ok": False, "status": "unreachable"}
                 existed = req["path"] in stored
                 stored[req["path"]] = req["content"]
                 return {"ok": True, "status": "existed" if existed else "created"}
 
-            with patch.object(a, "attempt", return_value=result), patch.object(a, "gate_call", side_effect=create):
+            with patch.object(a, "attempt", return_value=result) as fetch, patch.object(a, "gate_call", side_effect=create):
                 with self.assertRaises(a.Fail) as failed:
                     a.cmd_ingest(args)
                 self.assertEqual(failed.exception.code, 2)
                 self.assertEqual(failed.exception.payload["work_dir"], td)
                 self.assertEqual(len(stored), 1)
                 fail_ref = False
-                out = a.cmd_write(argparse.Namespace(work_dir=td, gate="local"))
+                with patch.object(a, "lookup", side_effect=AssertionError("resume must not repeat lookup")):
+                    out = a.cmd_resume(argparse.Namespace(work_dir=td, gate="local"))
+                fetch.assert_called_once()
             self.assertEqual(out["results"]["raw"]["status"], "existed")
             self.assertEqual(out["results"]["ref"]["status"], "created")
 
@@ -260,7 +268,8 @@ class IngestTests(unittest.TestCase):
             reads = 0
 
             def list_notes(self, folder, query):
-                return {"ok": True}, ["_raw/old.md"] if folder == "_raw" else []
+                paths = ["_raw/old.md"] if folder == "_raw" else []
+                return {"ok": True, "total": len(paths)}, paths
 
             def read(self, path):
                 self.reads += 1

@@ -339,40 +339,52 @@ def local_op(req: dict) -> dict:
     if op == "create":
         return g.create(req["path"], req["content"])
     if op == "lookup":
-        return gate_lookup(g, set(req["keys"]))
+        try:
+            return gate_lookup(g, set(req["keys"]))
+        except (OSError, ValueError, KeyError) as exc:
+            # Keep client decoding and index I/O errors visible across the JSON proxy.
+            return {"ok": False, "status": "gate_error", "detail": f"lookup failed: {exc}"}
     raise Fail(3, {"ok": False, "status": "bad_request", "detail": f"unknown proxy op {op}"})
 
 
 def gate_lookup(g, keys: set[str]) -> dict:
     """Incremental URL index of _raw/ and Clippings/: list names (cheap), read only unseen notes."""
     index_file = CACHE / "vault_url_index.json"
-    try:
-        cached = json.loads(index_file.read_text(encoding="utf-8"))
-        index = cached.get("notes", {}) if cached.get("version") == 2 else {}
-    except (OSError, ValueError):
-        index = {}
-    listed, truncated = [], []
+    # Only a complete snapshot of both folders can prove that a cached note was deleted.
+    listed = []
     for folder in LOOKUP_FOLDERS:
         res, paths = g.list_notes(folder, "")
-        if not res.get("ok"):
+        if res.get("ok") is False:
             return res
-        if res.get("total", len(paths)) > len(paths):
-            truncated.append(f"{folder}: {len(paths)}/{res.get('total')}")
+        total = res.get("total")
+        count = len(paths) if isinstance(paths, list) else "invalid"
+        if res.get("ok") is not True or type(total) is not int or count != total or res.get("truncated"):
+            return {"ok": False, "status": "gate_error", "detail": f"{folder}: incomplete list, received {count}/{total} paths"}
+        if (any(not isinstance(p, str) or not p.startswith(folder + "/") or not p.lower().endswith(".md")
+                for p in paths) or len(set(paths)) != total):
+            return {"ok": False, "status": "gate_error", "detail": f"{folder}: duplicate or invalid paths"}
         listed.extend(paths)
+
+    cached = read_json(index_file)
+    notes = cached.get("notes") if cached.get("version") == 2 else None
+    if not isinstance(notes, dict):
+        notes = {}
+    index = {p: notes[p] for p in listed if isinstance(notes.get(p), list)}
     unseen = [p for p in listed if p not in index]
     for i, path in enumerate(unseen, 1):
         t0 = time.time()
         res, text = g.read(path)
-        if not res.get("ok"):
+        if res.get("ok") is False:
             return res
+        if res.get("ok") is not True or not isinstance(text, str):
+            return {"ok": False, "status": "gate_error", "detail": f"{path}: invalid read response"}
         index[path] = sorted({k for u in note_urls(text) for k in url_keys(u)})
         log(f"index {i}/{len(unseen)} {time.time() - t0:.1f}s")
-    index = {p: index[p] for p in listed}
-    CACHE.mkdir(parents=True, exist_ok=True)
-    index_file.write_text(json.dumps({"version": 2, "notes": index}, ensure_ascii=False, indent=0), encoding="utf-8")
     hits = sorted(p for p, ks in index.items() if keys & set(ks))
-    return {"ok": True, "status": "ok", "hits": hits, "indexed": len(index), "newly_read": len(unseen),
-            "truncated": truncated}
+    updated = {"version": 2, "notes": index}
+    if updated != cached:
+        save_json(index_file, updated)
+    return {"ok": True, "status": "ok", "hits": hits, "indexed": len(index), "newly_read": len(unseen)}
 
 
 def gate_call(spec: str | None, req: dict, timeout: int = 1800) -> dict:
@@ -811,10 +823,12 @@ def fetchers_of(args) -> list[str]:
 
 def lookup(args, keys: set[str]) -> list[str]:
     res = gate_call(cfg(args, "gate", "ARTICLE_INGEST_GATE"), {"op": "lookup", "keys": sorted(keys)})
-    if not res.get("ok"):
+    if res.get("ok") is False:
         raise Fail(2 if res.get("status") in LINK_STATES else 1, res)
     if res.get("truncated"):
-        log(f"lookup incomplete, gate list capped: {res['truncated']}")
+        raise Fail(2, {"ok": False, "status": "gate_error", "detail": f"incomplete lookup: {res['truncated']}"})
+    if res.get("ok") is not True or not isinstance(res.get("hits"), list):
+        raise Fail(2, {"ok": False, "status": "gate_error", "detail": "invalid lookup response"})
     return res["hits"]
 
 
@@ -831,12 +845,9 @@ def cmd_fetch(args) -> dict:
                        "detail": "pass --fetch local|ssh:<alias>[,...] or set ARTICLE_INGEST_FETCH"})
     keys = url_keys(url)
     if not args.no_lookup:
-        try:
-            hits = lookup(args, keys)
-            if hits:
-                return {"ok": True, "status": "exists", "url": url, "vault_paths": hits}
-        except Fail as e:
-            log(f"vault lookup unavailable, fetching anyway: {e.payload}")
+        hits = lookup(args, keys)
+        if hits:
+            return {"ok": True, "status": "exists", "url": url, "vault_paths": hits}
     attempts, res = [], {"kind": "network", "reason": "no fetcher ran"}
     for spec in fetchers:
         for n in range(2):
@@ -858,12 +869,9 @@ def cmd_fetch(args) -> dict:
     meta, body = res["meta"], res["body"]
     post_keys = keys | url_keys(meta["link"])
     if not args.no_lookup and post_keys != keys:
-        try:
-            hits = lookup(args, post_keys)
-            if hits:
-                return {"ok": True, "status": "exists", "url": url, "vault_paths": hits, **base}
-        except Fail as e:
-            log(f"post-fetch lookup unavailable: {e.payload}")
+        hits = lookup(args, post_keys)
+        if hits:
+            return {"ok": True, "status": "exists", "vault_paths": hits, **base}
     work = Path(args.work).expanduser() if args.work else Path(os.environ.get(
         "ARTICLE_INGEST_WORK_ROOT", str(Path.home() / "article_archive"))).expanduser() / (
         datetime.now(BEIJING).strftime("%Y%m%d%H%M") + "_" + hashlib.sha1(url.encode()).hexdigest()[:8])
@@ -890,6 +898,7 @@ def cmd_ingest(args) -> dict:
     work_dir = None
     try:
         log("ingest: lookup, fetch and draft")
+        args.no_lookup = False
         fetched = cmd_fetch(args)
         if fetched["status"] == "exists":
             return fetched
@@ -1120,9 +1129,12 @@ def read_json(path: Path) -> dict:
 
 def save_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
-    temporary.replace(path)
+    temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def file_sha(path: Path) -> str:
@@ -1529,7 +1541,6 @@ def main() -> int:
         p.add_argument("url")
         p.add_argument("--work", help="local archive directory (default ARTICLE_INGEST_WORK_ROOT or ~/article_archive, then per-article folder)")
         p.add_argument("--verify-wait", type=int, default=60, help="seconds before retrying a verify page; -1 = no retry")
-        p.set_defaults(no_lookup=False)
         if command == "fetch":
             p.add_argument("--no-lookup", action="store_true", help="skip the vault URL lookup")
         else:

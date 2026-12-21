@@ -29,6 +29,76 @@ def page(images=2, **extra):
     return '<script>window.__INITIAL_STATE__=' + json.dumps({"note": {"noteDetailMap": {ID: {"note": note}}}})[:-1] + ',"unused":undefined}</script>'
 
 
+class WechatTailTests(unittest.TestCase):
+    promo = ("以上，既然看到这里了，如果觉得不错，随手点个赞、在看、转发三连吧，"
+             "如果想第一时间收到推送，也可以给我个星标⭐～")
+    farewell = "谢谢你看我的文章，我们，下次再见。"
+
+    def test_dislike_only_as_trailing_ui(self):
+        body = "问他喜欢吗？\n\n不喜欢\n\n那就不喜欢。"
+        for footer in ("不喜欢", "阅读原文\n\n不喜欢\n\n继续滑动看下一个", "不喜欢\n知道了\n\n微信扫一扫关注该公众号"):
+            with self.subTest(footer=footer):
+                self.assertEqual(a.trim_wechat(body + "\n\n" + footer), body)
+        self.assertEqual(a.trim_wechat("我不喜欢"), "我不喜欢")
+
+    def test_signature_with_plain_and_escaped_credits(self):
+        body = "我想，这可能才是AI带给这个世界，最值得期待的礼物。"
+        for mark, quote, ui in [("******", "\\>/", "\n\n不喜欢"), ("", ">/", "")]:
+            block = (f"{mark}{self.promo}{self.farewell}{mark}\n\n{quote} 作者：甲、乙\n\n"
+                     f"{quote} 投稿或爆料，请联系邮箱：tips@example.org{ui}")
+            self.assertEqual(a.trim_wechat(body + "\n\n" + block), body)
+
+    def test_split_signature_preserves_last_bold_paragraph_and_image(self):
+        body = "**望周知！**\n\n![](last.jpg)"
+        signature = f"**{self.promo}**\n\n**{self.farewell}**"
+        self.assertEqual(a.trim_wechat(body + "\n\n" + signature + "\n\n不喜欢"), body)
+        quoted = signature + "\n\n随后是正文。"
+        self.assertEqual(a.trim_wechat(quoted), quoted)
+
+    def test_credits_are_not_generic_promotions(self):
+        for credit in ("作者：甲", r"\>/ 作者：甲", "联系方式：author@example.org", "配图：《电影》"):
+            body = "这是结语。\n\n" + credit
+            footer = "\n\n**商业合作** ：biz@example.org\n\n投稿或其他事宜：tips@example.org\n\n不喜欢"
+            self.assertEqual(a.trim_wechat(body + footer), body)
+
+    def test_giveaway_requires_the_whole_footer(self):
+        body = "只能说，我爱这个魔幻的世界。"
+        footer = ("\n\n**\\--------**\n\n***点击关注下方账号***\n你将感受到一个朋克的灵魂\n且每篇文章 **都有惊喜***"
+                  "\n**\\--------  \n**\n感谢大家一直以来的阅读、在看和转发，参与抽奖！\n"
+                  "注意，后台回复【暗号】即可参与抽奖。\n后台回复（不是评论区，是后台）即可参与抽奖。\n"
+                  "就像大家之前回复摸鱼一样。\n![](promo.gif)\n**【我爱这个魔幻的世界】**\n![](qr.png)")
+        self.assertEqual(a.trim_wechat(body + footer + "\n不喜欢"), body)
+        self.assertEqual(a.trim_wechat(body + footer + "\n还有后记。"), body + footer + "\n还有后记。")
+
+    def test_promotion_does_not_absorb_copyright_or_ordinary_keywords(self):
+        body = "我正在看书。\n\n**版权说明：欢迎个人转发，未经授权不得转载。**"
+        for footer in ("欢迎扫码关注\n![](code.jpg)", "**🌟 点亮星标 🌟**\n**科技前沿进展每日见**",
+                       "长按下方图片关注我们\n![](code.jpg)\n微信实行乱序推送，常点“在看”"):
+            self.assertEqual(a.trim_wechat(body + "\n\n" + footer + "\n不喜欢"), body)
+        self.assertEqual(a.trim_wechat("我正在看书。\n不喜欢"), "我正在看书。")
+
+    def test_stored_note_remains_an_exact_prefix(self):
+        body = "---\r\nsource: test\r\n---\r\n\r\n\r\n在小说阅读器读本章\r\n\r\n正文  \r\n"
+        cleaned = a.trim_wechat_tail(body + "\r\n不喜欢\r\n")
+        self.assertEqual(cleaned, body)
+        self.assertEqual(a.trim_wechat_tail(cleaned), body)
+        self.assertEqual(a.trim_wechat_tail(body + "\r\n"), body + "\r\n")
+
+    def test_account_footers_stop_at_credits_and_references(self):
+        body = "作者：甲\n\n**参考资料**\n\n![](figure.png)"
+        for block in (
+            "**关注** **《知识分子》视频号**\n\n**get更多有趣、有料的科普内容**",
+            "喜欢我们的分享，欢迎星标夕小瑶，\n\n一起发现 AI 的更多可能。\n![设为星标](guide.png)",
+            "我们同时提供专业的心理教练服务\n欢迎使用知我心理小程序或知我心理APP\n![](qr.png)",
+            "**一键三连** **「点赞」「转发」「小心心」**\n**欢迎在评论区留下你的想法！**\n"
+            "— **完** —\n**🌟 点亮星标 🌟**\n**科技前沿进展每日见**",
+        ):
+            with self.subTest(block=block):
+                note = body + "\n\n" + block
+                self.assertEqual(a.trim_wechat(note + "\n\n不喜欢"), body)
+                self.assertEqual(a.trim_wechat(note + "\n\n后记"), note + "\n\n后记")
+
+
 class IngestTests(unittest.TestCase):
     def setUp(self):
         real_find = a.importlib.util.find_spec

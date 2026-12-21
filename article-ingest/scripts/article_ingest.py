@@ -694,10 +694,73 @@ def defuddle(html_path: Path, as_json: bool = False) -> str:
     return r.stdout.decode("utf-8", "replace")
 
 
-PROMO = re.compile(r"点赞|在看|转发|星标|置顶|一键三连|扫码|长按|关注我们|关注公众号|点个赞|分享给|推送|阅读原文")
-BOLD_SHORT = re.compile(r"^\*\*[^*]{1,24}\*\*$")
+TRAILING_UI = {"不喜欢", "阅读原文", "轻触阅读原文", "预览时标签不可点", "继续滑动看下一个", "向上滑动看下一个"}
 IMAGE_LINE = re.compile(r"^(!\[[^\]]*\]\([^)]*\)\s*)+$")
-TRAILING_UI = {"阅读原文", "轻触阅读原文", "预览时标签不可点", "继续滑动看下一个", "向上滑动看下一个"}
+PROMO = re.compile(
+    r"(?:请|欢迎|记得|别忘了|帮忙|随手)(?:点赞|点个赞|一键三连|关注我们|关注公众号|扫码关注|转发这篇)"
+    r"|(?:点赞|在看|转发|点个赞|一键三连|关注我们|关注公众号|扫码关注)(?:[、，！! ]|$)"
+    r"|长按.{0,12}关注|🌟?\s*点亮星标|微信实行乱序推送，常点"
+    r"|点个“小爱心”吧$|点一个关注 .*精彩不迷路$"
+)
+CONTACT = re.compile(
+    r"(?:\\?>/\s*)?(?:投稿或爆料，请联系邮箱|投稿或其他事宜|投稿或寻求报道|商业合作|商务合作)"
+    r"\s*[：:]\s*[\w.+-]+@[\w.-]+\.\w+"
+)
+# Match entire known footers. A byline or a short bold paragraph alone is not a promotion.
+SIGNATURES = (
+    r"以上，既然看到这里了，.*点个赞、在看、转发三连.*"
+    r"(?:\n谢谢你看我的文章，我们，下次再见。)?(?:\n(?:\\?>/ *)?作者[：:].+)?",
+
+    r"\\?-{5,}\n点击关注下方账号\n你将感受到一个朋克的灵魂\n且每篇文章 *都有惊喜\n\\?-{5,}\n"
+    r"感谢大家一直以来的阅读、在看和转发，.*抽奖.*\n注意，后台.*即可参与抽奖。\n"
+    r"(?:后台回复（不是评论区，是后台）即可参与抽奖。\n)+就像大家之前回复摸鱼一样。\n【我爱这个魔幻的世界】",
+
+    r"欢迎扫码关注\n不打赏 就转发\n君来点个赞，砥砺我前行；\n闲云独归处，且看光头峰。",
+    r"我们同时提供专业的心理教练服务\n欢迎使用知我心理小程序或知我心理APP",
+    r"---\n亲爱的读者们，不 *星标《人物》公众号.*星标《人物》，不错过每一个精彩故事。.*日日相伴。",
+    r"喜欢我们的分享，欢迎星标夕小瑶，\n一起发现 AI 的更多可能。",
+    r"关注 *《知识分子》视频号(?:\nget更多有趣、有料的科普内容)?",
+    r"(?:一键三连 *「点赞」「转发」「小心心」\n欢迎在评论区留下你的想法！\n— 完 —\n)?"
+    r"🌟 点亮星标 🌟\n科技前沿进展每日见",
+)
+SIGNATURE = re.compile(r"^(?:" + "|".join(SIGNATURES) + r")\Z", re.M)
+
+
+def trim_wechat_tail(md: str) -> str:
+    """Return an exact prefix, including original line endings, for both drafts and stored notes."""
+    lines = md.splitlines(keepends=True)
+    end = len(lines)
+    for i in range(end - 1, -1, -1):
+        if lines[i].strip() == "知道了" and any(x.strip().startswith("微信扫一扫") for x in lines[i + 1:i + 5]):
+            end = i
+            break
+    while end:
+        s = lines[end - 1].strip()
+        if s and s not in TRAILING_UI and not CONTACT.fullmatch(s.replace("*", "")):
+            break
+        end -= 1
+    # Keep original line numbers. Formatting and inline images are ignored only for matching.
+    rows = []
+    for i in range(end):
+        s = lines[i].strip()
+        if s and not IMAGE_LINE.fullmatch(s):
+            label = s.replace("*", "").strip()
+            if label:
+                rows.append((i, label))
+    tail = "\n".join(label for _, label in rows)
+    match = SIGNATURE.search(tail)
+    if match:
+        end = rows[-len(match.group().splitlines())][0]
+    else:
+        for i, label in reversed(rows):
+            if len(label) > 80 or not PROMO.match(label):
+                break
+            end = i
+    if not any(line.strip() for line in lines[end:]):
+        return md
+    while end and not lines[end - 1].strip():
+        end -= 1
+    return "".join(lines[:end])
 
 
 def trim_wechat(md: str) -> str:
@@ -712,27 +775,7 @@ def trim_wechat(md: str) -> str:
                     break
             lines = lines[end + 1:]
             break
-    # tail: WeChat UI from "知道了 / 微信扫一扫" to the end
-    for i in range(len(lines) - 1, -1, -1):
-        if lines[i].strip() == "知道了" and any(x.strip().startswith("微信扫一扫") for x in lines[i + 1:i + 5]):
-            lines = lines[:i]
-            break
-    while lines and (not lines[-1].strip() or lines[-1].strip() in TRAILING_UI):
-        lines.pop()
-    # promo block right before the tail: short promo lines, short bold slogans, images below them
-    j, cut = len(lines), None
-    while j > 0:
-        s = lines[j - 1].strip()
-        if not s or IMAGE_LINE.match(s) or s in TRAILING_UI:
-            j -= 1
-        elif len(s) <= 80 and (PROMO.search(s) or BOLD_SHORT.match(s)):
-            j -= 1
-            cut = j
-        else:
-            break
-    if cut is not None and any(PROMO.search(x) for x in lines[cut:]):
-        lines = lines[:cut]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return re.sub(r"\n{3,}", "\n\n", trim_wechat_tail("\n".join(lines))).strip()
 
 
 def process(res: dict, url: str) -> dict:

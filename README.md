@@ -17,7 +17,7 @@
 
 | Skill | 说明 |
 |-------|------|
-| `article-ingest` | 文章入 Obsidian 主库。`ingest` 先查重，取源后发现新链接再查。查重失败立即停止，残缺名单不覆盖索引。小红书先用本地 OCR 识字，再由已登录的 Codex 分批对照原图、修复表格、公式及 Markdown 排版，通过质量检查才写。首次用 `setup_ocr.py` 安装识字依赖。图片留在本机 `~/article_archive/`，文字只新建 `_raw/` 与 REF 骨架。已有工作目录用 `resume` 续做或补写 REF。[操作与边界](article-ingest/SKILL.md) |
+| `article-ingest` | 文章入 Obsidian 主库。`ingest` 先查重，取源后发现新链接再查。查重失败立即停止，残缺名单不覆盖索引。公众号正文页剪掉文末「不喜欢」等按钮、固定签名推广和投稿合作邮箱，保留独立署名。小红书先用本地 OCR 识字，再由已登录的 Codex 分批对照原图、修复表格、公式及 Markdown 排版，通过质量检查才写。首次用 `setup_ocr.py` 安装识字依赖。图片留在本机 `~/article_archive/`，文字只新建 `_raw/` 与 REF 骨架。已有工作目录用 `resume` 续做或补写 REF。[操作与边界](article-ingest/SKILL.md) |
 | `git-workflow` | 执行 Git 写操作；按项目指令文件里的 Git 规则执行，没有规则时用保守默认并问一次 |
 | `grilling` | 把一个计划/想法组织成设计树，按轮追问用户直到达成共同理解；每题带推荐答案，事实自查不问用户 |
 | `handoff` | 写交接文档到 `~/_sxg/handoff/{project}.md`，供下一个 session/agent 接手 |

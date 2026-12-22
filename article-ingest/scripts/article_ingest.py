@@ -68,7 +68,7 @@ LOOKUP_FOLDERS = ("_raw", "Clippings")
 META_MARK = "ARTICLE_INGEST_META"
 LINK_STATES = {"unreachable", "obsidian_offline", "obsidian_timeout", "obsidian_error",
                "backup_unhealthy", "busy", "wrong_vault", "not_indexed", "gate_error", "gate_client_missing"}
-DONE_KINDS = ("article", "short", "page", "xhs", "deleted", "gone", "thin", "empty_body", "unsupported_content")
+DONE_KINDS = ("article", "short", "page", "xhs", "deleted", "gone", "empty_body", "unsupported_content")
 MOBILE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
 
 
@@ -604,6 +604,13 @@ def xhs_content(page: str, url: str) -> dict:
     return {"kind": "xhs", "meta": meta, "body": desc, "chars": len(desc), "images": images}
 
 
+LOGIN_PATH = re.compile(r"/(?:wp-)?(?:log|sign)[-_]?in(?:\.\w+)?(?:/|$)", re.I)
+
+
+def login_redirect(url: str, final_url: str) -> bool:
+    return bool(LOGIN_PATH.search(urlparse(final_url).path)) and not LOGIN_PATH.search(urlparse(url).path)
+
+
 def classify(res: dict, url: str) -> tuple[str, str]:
     if res.get("network"):
         return "network", res["network"]
@@ -621,6 +628,11 @@ def classify(res: dict, url: str) -> tuple[str, str]:
         if "secitptpage/verify" in page or "poc_token" in page or "环境异常" in page:
             return "verify", ""
         return "unknown", f"http {status}, {len(page)} bytes"
+    final_url = res.get("final_url") or url
+    # Before the status and length checks: a login page can carry enough text to pass for an article.
+    # Xiaohongshu keeps its own login_required (xhs_content).
+    if login_redirect(url, final_url) and not (is_xhs(url) or is_xhs(final_url)):
+        return "thin", f"重定向到登录页，要登录才能看：{final_url}"
     if status in (401, 403):
         return "blocked", f"http {status}"
     if status in (404, 410):
@@ -682,6 +694,7 @@ def find_npx() -> str | None:
 
 
 def defuddle(html_path: Path, as_json: bool = False) -> str:
+    """Convert a page; one with nothing to extract comes back empty, any other failure raises."""
     npx = find_npx()
     if not npx:
         raise Fail(3, {"ok": False, "status": "node_missing", "detail": "npx not found (PATH or ~/.nvm)"})
@@ -690,7 +703,10 @@ def defuddle(html_path: Path, as_json: bool = False) -> str:
     cmd = [npx, "-y", DEFUDDLE, "parse", str(html_path), "--markdown"] + (["--json"] if as_json else [])
     r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=300, env=env)
     if r.returncode != 0:
-        raise Fail(1, {"ok": False, "status": "convert_failed", "detail": r.stderr.decode("utf-8", "replace")[-400:]})
+        err = r.stderr.decode("utf-8", "replace")
+        if "Error: No content could be extracted from" in err:
+            return "{}" if as_json else ""
+        raise Fail(1, {"ok": False, "status": "convert_failed", "detail": err[-400:]})
     return r.stdout.decode("utf-8", "replace")
 
 
@@ -891,7 +907,7 @@ def cmd_fetch(args) -> dict:
         hits = lookup(args, keys)
         if hits:
             return {"ok": True, "status": "exists", "url": url, "vault_paths": hits}
-    attempts, res = [], {"kind": "network", "reason": "no fetcher ran"}
+    attempts, res, thin = [], {"kind": "network", "reason": "no fetcher ran"}, None
     for spec in fetchers:
         for n in range(2):
             log(f"fetch via {spec}" + (" (retry after verify page)" if n else ""))
@@ -903,6 +919,10 @@ def cmd_fetch(args) -> dict:
             time.sleep(args.verify_wait)
         if res["kind"] in DONE_KINDS:
             break
+        if res["kind"] == "thin":
+            thin = thin or res
+    else:
+        res = thin or res   # a login wall seen on one route says more than another route being down
     base = {"url": url, "attempts": attempts}
     if res["kind"] == "deleted":
         raise Fail(1, {"ok": False, "status": "deleted", "reason": res["reason"], **base})

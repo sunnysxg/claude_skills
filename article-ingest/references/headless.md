@@ -2,7 +2,7 @@
 
 **不进公众号主路。** 微信的验证页按「像不像浏览器 + IP 信誉」判，headless 对公众号没有增量
 （Hermes 自己的记录也写着 headless 反而更容易触发验证）。这条路只给 `fetch` 报
-`unfetchable / thin`（JS 渲染，curl 拿到的是空壳）或 `blocked`（403）的非公众号站点用，目前是
+`unfetchable / thin`（JS 渲染，curl 拿到的是空壳；`detail` 写「重定向到登录页」的要另带登录态）或 `blocked`（403）的非公众号站点用，目前是
 手动路线，没接进 `article_ingest.py`。
 
 ## 怎么跑（在 Lightsail 上）

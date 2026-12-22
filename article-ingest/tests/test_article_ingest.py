@@ -620,6 +620,57 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(deleted["kind"], "deleted")
         self.assertIn("wx:s:abcdefgh", a.url_keys(url))
 
+    def test_defuddle_without_content_is_thin_but_real_errors_raise(self):
+        url, shell = "https://example.com/share/1", {"http": 200, "html": "<div id=root></div>"}
+
+        def failed_run(err):
+            return argparse.Namespace(returncode=1, stdout=b"", stderr=err)
+
+        with patch.object(a, "find_npx", return_value="/bin/npx"), patch.object(a.subprocess, "run") as run:
+            run.return_value = failed_run(b"Error: No content could be extracted from page.html\n")
+            r = a.process(shell, url)
+            self.assertEqual(r["kind"], "thin")
+            self.assertIn("JS-rendered or login wall", r["reason"])
+            wechat = a.process({"http": 200, "html": '<div id="js_content"></div>msg_title'}, "https://mp.weixin.qq.com/s/abcdefgh")
+            self.assertEqual(wechat["kind"], "empty_body")
+            run.return_value = failed_run(b"Error: ENOENT: no such file or directory")
+            with self.assertRaises(a.Fail) as failed:
+                a.process(shell, url)
+            self.assertEqual(failed.exception.payload["status"], "convert_failed")
+        with patch.object(a, "find_npx", return_value=None), self.assertRaises(a.Fail) as failed:
+            a.process(shell, url)
+        self.assertEqual(failed.exception.payload["status"], "node_missing")
+
+    def test_redirect_to_login_page_is_named(self):
+        url = "https://example.com/share/1"
+        for path in ("/login?url=%2Fshare%2F1", "/users/sign_in", "/SignIn.aspx", "/login/"):
+            final = "https://example.com" + path
+            with patch.object(a, "defuddle", side_effect=AssertionError("must not convert a login page")):
+                r = a.process({"http": 200, "html": "用户协议" * 200, "final_url": final}, url)
+            self.assertEqual(r["kind"], "thin")
+            self.assertIn("重定向到登录页", r["reason"])
+            self.assertIn(final, r["reason"])
+        for start, final in ((url, "https://example.com/blog/login-tips"), (url, url + "?next=/login"),
+                             ("https://example.com/login", "https://example.com/login/")):
+            self.assertEqual(a.classify({"http": 200, "html": "x", "final_url": final}, start)[0], "page")
+        xhs = a.process({"http": 200, "html": "登录", "final_url": "https://www.xiaohongshu.com/login"}, URL)
+        self.assertEqual(xhs["kind"], "login_required")
+
+    def test_thin_tries_every_route_and_keeps_each_attempt(self):
+        wall = {"kind": "thin", "reason": "重定向到登录页"}
+        down = {"kind": "network", "reason": "down"}
+        args = argparse.Namespace(url="https://example.com/share/1", fetch="ssh:one,ssh:two", no_lookup=True,
+                                  verify_wait=0, work=None, gate=None)
+        for results in ([wall, wall], [wall, down], [down, wall]):
+            routes = [{"via": v, **r} for v, r in zip(("ssh:one", "ssh:two"), results)]
+            with patch.object(a, "attempt", side_effect=routes), self.assertRaises(a.Fail) as failed:
+                a.cmd_fetch(args)
+            out = failed.exception.payload
+            self.assertEqual((failed.exception.code, out["status"], out["reason"], out["detail"]),
+                             (1, "unfetchable", "thin", "重定向到登录页"))
+            self.assertEqual([(t["via"], t["kind"]) for t in out["attempts"]],
+                             [("ssh:one", results[0]["kind"]), ("ssh:two", results[1]["kind"])])
+
     def test_find_winexec_lookup_order_and_missing_error(self):
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)

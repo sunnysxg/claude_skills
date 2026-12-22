@@ -77,11 +77,12 @@ description: >
 | `ocr_ready` / `transcription_failed` / `ocr_missing` | OCR 初稿可交复核 / 单独识字失败 / 缺识字环境 | 统一入口会把页级失败交视觉补救；缺环境先安装；都不表示已入库 |
 | `review_failed` / `review_unavailable` / `review_required` | 对照失败、模型不可用，或缺有效复核 | 按 `pages` 与诊断修复，再 `resume`；不退回 OCR 原稿写库 |
 | `deleted` | 平台已删：`infringement` 侵权投诉 / `violation` 违反规定 / `unavailable` 暂时无法查看 / `deleted_by_author` 作者删除 | 直接报删和原因，**不重试** |
-| `unfetchable` | `verify` 各条出网都撞验证页；`network` 连不上；`thin` 非公众号页面转出来几乎没字；`blocked` 403；`gone` 404；`empty_body` 正文页却没字；`unknown` 未识别页面 | 报「抓不到 + reason」，见下 |
+| `unfetchable` | `verify` 各条出网都撞验证页；`network` 连不上；`thin` 非公众号页面转不出字或几乎没字，或被重定向到登录页（`detail` 写明最终地址）；`blocked` 403；`gone` 404；`empty_body` 正文页却没字；`unknown` 未识别页面 | 报「抓不到 + reason + `detail`」，见下 |
 
 抓不到时**不拿近似结果顶替**（搜索摘要、别处转载、模型记忆都不行），也**不改用 Exa、Jina
 Reader 之类第三方抓取服务**（为什么见 `docs/decisions.md`「抓文章不依赖第三方抓取服务」）。
-`verify` 已经走完「等 60 秒重试一次 → 换下一条出网」；`thin` 是 JS 渲染或要登录的站（知乎、掘金
+`verify` 已经走完「等 60 秒重试一次 → 换下一条出网」；`thin` 也已换过全部出网，`attempts` 逐条留着
+各自的原因，写明「重定向到登录页」的直接报要登录才能看。`thin` 是 JS 渲染或要登录的站（知乎、掘金
 这类），按 [references/headless.md](references/headless.md) 的路线另说，不在这条主路里硬试。
 
 `kind` 是 `article`（正文页）、`short`（公众号短内容，正文在页面数据里）、`page`（普通网页）或

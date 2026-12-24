@@ -1,8 +1,8 @@
 # 人手派会话：直接交付卡从开工到交付
 
-只管**人手派的会话**（她在对话里交代的、看板「派遣」按钮开出的对话）里的**直接交付卡**
-（`deliver`）。看板自动起的轮次照须知做，不读本文；共同讨论卡读 discuss.md。交付评论怎么写在
-delivery-comment.md，两份一起读。
+只管**人手派的会话**（她自己开对话交代的）里的**直接交付卡**（`deliver`）。
+看板自动起的轮次照须知做，不读本文；共同讨论卡读 discuss.md。交付评论怎么写在 delivery-comment.md，
+两份一起读。
 
 ## 工作树
 
@@ -23,24 +23,18 @@ skill 的 git.md），并登记进卡片：`issue update --worktree-path PATH --
    `taskctl dispatch family review <本卡号> --reason "<影响了什么>"`，系统把复查指令投回父卡
    会话；**自己不去改兄弟卡的关系**（命令与边界见 `taskctl help dispatch family`）。
 2. **交付前对齐文档**：本次改动影响到的项目文档和规则当场改好，随候选一并 commit；全项目整理
-   是 `neat-freak` 的事，她点名或每周文档整理卡才跑。有候选树则确认 `git status --short` 为空——
-   生产卡交付后系统直接上线，不会再回到这个会话，树里残留的未跟踪文件会让发布 saga 判脏树反复重试
-   （TODOHUB-291 实撞）。存量开发卡（目的地 `dev` 已停用，TODOHUB-493）等完成钩子（见 closeout.md）。
-3. **干净候选、保留工作树**：有仓库改动才 commit 成干净候选；仅评论或 artifacts 网页按
+   是 `neat-freak` 的事，她点名或每周文档整理卡才跑。有工作树则确认 `git status --short` 为空。
+3. **提交并合回主干**：有仓库改动才 commit；仅评论或 artifacts 网页按
    SKILL.md「材料交付」处理（todo_hub 自己的卡要做原理留档页的，
-   页随候选同笔，见 notes-page.md）；**不自行 merge / push / deploy /
-   收树**，两种目的地都由服务端落位，worker 动手会和它打架。
+   页随改动同笔，见 notes-page.md）。**看板只发布它自己起的轮次**，人手会话的提交
+   没有人替你合并、上线：合并、推送和收树按项目规则与 git-workflow skill 的 git.md 做，要授权的先
+   问。没合进主干时，在交付评论的「要你知道」写明提交停在哪条分支。
 4. **交付评论**：照 delivery-comment.md 写。
-5. **挪 `in_review`**：重读卡片带 `version` 挪。
-6. **生产卡挪完立刻退出候选树**：起过 dev 实例的先杀整棵进程树、**并等那个 PowerShell 包装进程
-   自己退出**——`taskkill /T` 只杀掉子进程树，包装还握着目录句柄；再 `cmd /c rmdir` 单删
-   `node_modules` junction。发布 saga 在交付当时就回收这棵树，会话还占着它就会一直收不掉。退树
-   的两种报错症状与 `ExitWorktree` 用法见 closeout.md。
-7. **速扫对旧卡的影响**：
+5. **挪 `in_review`**：重读卡片带 `version` 挪。这一步只换列，不会触发上线。
+6. **速扫对旧卡的影响**：
    - 全板 open 卡标题：疑似被本次工作顺带解决的，能指认具体改动覆盖其需求就在那张卡评论证据并
      挪 `in_review` 等她裁决，仅有怀疑只评论。不替她把别人的卡设 done/canceled。
    - 新卡默认排队、暂存例外与前置等待按 SKILL.md「建卡」判定；这里不批量迁移存量卡。本卡 `blocks` 的卡：
      blocker 已清却停在 `backlog` 的只评论不挪——解锁本身不改变存量卡的暂存决定；停在
-     `blocked` 的**一律不碰**——派发器每轮扫描自动挪回 `todo`，而「这一张是失败隔离下来、只等
-     人工处理」的标记不进 API 载荷、你看不见，手动挪会顶掉它，下一轮从零重派同样失败
-     （TODOHUB-126 实撞，烧掉 $34 / 1h45m）。
+     `blocked` 的**一律不碰**：前置结清不会让它自动解锁，要等人处理完原因再移回 `todo`，手动挪会让同样的
+     失败重跑一遍（TODOHUB-126 实撞，烧掉 $34 / 1h45m）。

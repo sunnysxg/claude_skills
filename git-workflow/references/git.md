@@ -118,7 +118,7 @@ message 文案。纯问答、代码审查和只读探索不进入 Git 流程。
   ② 它吃系统代理——SSH 不吃系统代理和 `HTTP(S)_PROXY`，只有开了 TUN（虚拟网卡全接管）的机器
   SSH 才走代理，仅系统代理模式的机器（如无影云）`git@` 远端是直连，境内连 GitHub 天然不稳。
   发现仓库还是 `git@github.com:` 远端时用 `git remote set-url origin <https url>` 切过来。
-- 经代理链推送的机器（vmcc）全局设 `git config --global http.extraHeader "Connection: close"`：
+- 经代理链推送的机器（SeraCC）全局设 `git config --global http.extraHeader "Connection: close"`：
   默认 curl 复用 `GET info/refs` 的连接发 `POST git-receive-pack`，这条复用连接上的 POST 约一半
   会在回包前被链路掐断，curl 当作陈旧连接自动重发、撞上已生效的自己，于是报
   `cannot lock ref ... is at <刚提交的 hash>` 且 rc=1——推送其实已落地（`git fetch` 核实即可，

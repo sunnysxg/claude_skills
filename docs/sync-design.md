@@ -285,7 +285,7 @@ Obsidian 主库母本 `1-Zettelkasten/2201-4 Ethos.md` 编译生成（提取 `# 
 | Codex | `~/.codex/AGENTS.md` | 同步器更新 `claude_skills:global-ethos` 标记区块（`managed_block` 拷贝正文；单段合法旧区块 `global-common` 原地升级） | 区块前后内容原样保留 |
 | Antigravity | `~/.gemini/config/rules/claude-skills-ethos-*.md` | 同步器以 `antigravity_rules_dir` 模式按 `## ` 节确定性切分生成带 `trigger: always_on` 的模块规则（默认每片 `≤ 18,000` 字节），并从 `~/.gemini/AGENTS.md` 自动剥离历史受管标记块 | `~/.gemini/AGENTS.md` 100% 留给本机私有规则；`config/rules/` 同目录未受管规则不动 |
 
-Cursor 官方稳定入口仍是 Settings → Rules → User Rules；当前 vmcc 的 3.9.16 已确认实现
+Cursor 官方稳定入口仍是 Settings → Rules → User Rules；当前 SeraCC 的 3.9.16 已确认实现
 `~/.cursor/rules/*.mdc` 用户文件规则。同步器采用文件入口，便于从 `ETHOS.md` 自动更新和
 Doctor 比对；旧 Cursor 或云端环境若不加载它，应在官方 User Rules 中放一条读取 `ETHOS.md`
 的短规则，不能同时再复制整份正文，避免重复注入。

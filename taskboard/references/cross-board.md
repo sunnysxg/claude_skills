@@ -25,7 +25,7 @@
   ```powershell
   $seracc = "$env:USERPROFILE\.taskboard\seracc\taskctl-seracc.cmd"
   & $seracc issue search --project todo-hub "<关键词>"
-  & $seracc issue create --project todo-hub --title "<标题>" --description-file <正文文件> --status todo
+  & $seracc issue create --project todo-hub --title "<标题>" --description-file <正文文件> --acceptance-file <验收标准文件> --status todo
   ```
 
 - **SeraCC → 无影**：在 SeraCC 的 `~/Projects/todo_hub` 检出根运行 `node scripts/wuying_taskboard.mjs`。
@@ -33,7 +33,7 @@
 
   ```powershell
   node scripts/wuying_taskboard.mjs search --project "<无影项目 id>" "<关键词>"
-  node scripts/wuying_taskboard.mjs create --project "<无影项目 id>" --title "<标题>" --description-file <正文文件> --status todo
+  node scripts/wuying_taskboard.mjs create --project "<无影项目 id>" --title "<标题>" --description-file <正文文件> --acceptance-file <验收标准文件> --status todo
   ```
 
 无影 SSH 入口提供 `search`、`get`、`create`。查重已发现一张应该追加评论的无影旧卡时，保留该卡并使用无影本机的写入入口处理；本轮无法在无影追加时，说明卡号和未写入的原因。失败时先看退出码和错误；跨板建卡若回包前断线，先在目标项目查重确认是否已写入，再决定是否重试。入口维护及故障排查查 todo_hub 的 `docs/agent/access.md`。

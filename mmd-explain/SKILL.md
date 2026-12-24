@@ -48,7 +48,7 @@ description: >
 - 用 subgraph 分组展示层次
 - 用颜色区分状态：绿 `#d4edda` = 完成/正常，黄 `#fff3cd` = 进行中，红 `#ffeaea` = 问题/警告，蓝 `#e8f4fd` = 中性
 - 关键节点加符号：✅ ⏳ ⚠️ 🔵 等彩色 emoji；序号用 **①②③**（不用 1️⃣2️⃣3️⃣——keycap 在 headless 渲染里常变方框）
-- init 里 `fontSize` 建议 **16px～18px**（默认模板 13px 在大图上仍偏小）
+- init 里 `fontSize` 建议 **16px～18px**（上面的模板用 18px）
 - 在图里直接回答问题，不要只画结构而不带解释
 
 ### 3. 渲染为 PNG

@@ -1,10 +1,10 @@
 # claude_skills
 
-我自己日常使用的 agent skills（Claude Code / Cursor / Codex / Antigravity / OpenCode 等平台通用），实现诸如「在 playground
-新建项目帮我尝试…」「当前 session 到上限，汇总工作为交接文档给下一个 agent」等短指令。
+我自己日常使用的 agent skills（Claude Code / Cursor / Codex / Antigravity / OpenCode 等平台通用），实现诸如「看下我和 Antigravity
+聊过的那件事」「帮我把这篇文章存进笔记库」等短指令。
 
 命名与路径规范见 **[conventions.md](conventions.md)**：所有跨项目路径一律 `~` 开头，
-两台 Windows + Linux 集群共用同一份 skill；全局归档在 `~/_sxg/`（每台机器各一份）。
+两台 Windows + Linux 集群共用同一份 skill。
 仓库内 agent 的安全与并行约定见 [AGENTS.md](AGENTS.md)；本仓的决策记录（拍过板、有被否选项的）
 在 [docs/decisions.md](docs/decisions.md)，格式与门限见 conventions.md §13。
 
@@ -20,19 +20,14 @@
 | `article-ingest` | 文章入 Obsidian 主库。`ingest` 先查重，取源后发现新链接再查。查重失败立即停止，残缺名单不覆盖索引。公众号正文页剪掉文末「不喜欢」等按钮、固定签名推广和投稿合作邮箱，保留独立署名。小红书先用本地 OCR 识字，再由已登录的 Codex 分批对照原图、修复表格、公式及 Markdown 排版，通过质量检查才写。首次用 `setup_ocr.py` 安装识字依赖。图片留在本机 `~/article_archive/`，文字只新建 `_raw/` 与 REF 骨架。已有工作目录用 `resume` 续做或补写 REF。[操作与边界](article-ingest/SKILL.md) |
 | `git-workflow` | 执行 Git 写操作；按项目指令文件里的 Git 规则执行，没有规则时用保守默认并问一次 |
 | `grilling` | 把一个计划/想法组织成设计树，按轮追问用户直到达成共同理解；每题带推荐答案，事实自查不问用户 |
-| `handoff` | 写交接文档到 `~/_sxg/handoff/{project}.md`，供下一个 session/agent 接手 |
 | `hv-analysis` | 用横纵分析法研究产品、公司、概念或人物，产出带来源的 Markdown 报告，并在环境已有依赖时安全生成 PDF；不自动触发，用 `/hv-analysis` 显式调用 |
-| `leader` | 将一句话需求整理成有边界、验收和断点续跑机制的 agent 任务书 |
-| `pickup` | 接手上次工作：待办事实源读中央看板（只读，不认领），交接文档补上次会话上下文（兼容旧式项目根 `HANDOFF.md`） |
-| `playground` | 在 `playground/` 下新建实验项目 |
-| `neat-freak` | 会话收尾时整理文档与记忆，与代码对齐 |
+| `neat-freak` | 点名才跑：整理项目文档、规则与记忆，与代码对齐；也供每周文档整理卡使用 |
 | `mmd-explain` | 用 Mermaid 图示解释（`.mmd` + PNG，默认输出到项目 `docs/diagrams/` 并随项目文档纳入 Git）；Windows/Linux 分别使用 PowerShell/Bash renderer |
-| `session-log` | 在 Cursor / Claude Code / Codex / Antigravity CLI [归档会话](session-log/SKILL.md)，同一 UUID 重复归档时更新原条目；Codex Desktop / Claude Code Desktop 在宿主工具可用时直接改当前 chat 标题（CCD 传 `"self"`，并顺手补历史遗留），Claude/Cursor CLI 可选 Stop hook 执行标题建议 |
-| `session-search` | 按关键词、项目、时间检索已归档的 session 摘要 |
+| `session-search` | 直接搜 Claude、Codex、Antigravity、Cursor 的[原始对话记录](session-search/SKILL.md)，不用事先归档；在看板项目机上连模型机的 Claude 记录一起搜，给出时间、原话片段、看板卡号和续聊命令 |
 | `steelman` | 双向钢人压力测试：复述用户立场（Rapoport 法则，不阻塞）→ 正反最强论证 → 关键变量 → 只问一题（等回答）→ 给判断；立场不清先转 grilling；反谄媚机制 |
 | `taskboard` | 操作 SeraCC 与无影待办看板：读卡、认领、改状态和评论走 `taskctl`，建卡落点、双边查找与数据边界见 [跨看板路由](taskboard/references/cross-board.md)。默认等待认领、待立项例外、agent 补齐验收和跨项目挂父卡见 [建卡规则](taskboard/SKILL.md#建卡)。给已有卡补挂父卡并同时选验收人，见 [旧卡补挂与交接](taskboard/references/fork-cli.md#旧卡补挂与交接)。父卡验收子卡、上交 Sarah 和提交家族终稿见 [家族验收与收口](taskboard/references/fork-cli.md#子卡交付-ack)。Antigravity 写入与终端续聊见 [会话归属与写入方标识](taskboard/SKILL.md#会话归属与写入方标识)。卡片描述和评论的公式写法见 [正文中的 LaTeX 公式](taskboard/SKILL.md#正文中的-latex-公式)。SKILL.md 保留通用规矩与按 prompt 原文判轮次的路由，普通调研材料的目录、网页入口和提交边界见「材料交付」。人手交付、交付评论、讨论卡交回、完成收尾、原理留档页各在 `references/`，整条评论和进展更新的写法见 [回复格式](taskboard/SKILL.md#回复格式)，成果入口的单入口与必要重复同名示例见 [交付评论模板](taskboard/references/delivery-comment.md)。自动轮以当轮派发或投递指令为准 |
 | `ui-options` | 用户要比较 UI 呈现 / 交互设计方案，或说「做个 demo」「给这个做个 demo」时，用项目自己的设计 token 在看板 `<artifactsPath>/<卡号小写且短横线换下划线>/` 生成 HTML 对比；无卡对话用 `<artifactsPath>/<agent>_<12 位时间戳>/`。侧栏渲染让她选，选定后回写看板 |
-| `zettel-distill` | 收尾时从本次会话精选 ≤3 条值得进用户 Zettelkasten 的概念/判断，给具体到卡的落点提案，用户拍板后经本机 `vault-ops` 写入并回填 session log；默认由 `neat-freak` 收尾链在 `session-log` 之后触发，用户不回即不提卡 |
+| `zettel-distill` | 点名才跑：从本次会话精选 ≤3 条值得进用户 Zettelkasten 的概念/判断，给具体到卡的落点提案，用户拍板后经本机 `vault-ops` 写入，不回即不提卡 |
 
 ## 部署
 
@@ -136,7 +131,8 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_deploy_skills.ps1
   ```
-- 归档目录 `~/_sxg/` 各机器独立，skill 首次写入时自动创建。
+
+会话搜索离线检查（只用临时目录里的假记录）：`python -B -m unittest discover -s session-search/tests`。
 
 文章入库离线行为检查（不访问真实笔记库）：`python -B -m unittest discover -s article-ingest/tests -v`。
 其中 doctor 用例覆盖连通但备份失败、无法连接与旧 probe 缺字段，检查 JSON 原因和非零退出码；
@@ -149,12 +145,12 @@
 
 ## Credits
 
-`neat-freak`、`leader` 与 `hv-analysis` 源自
+`neat-freak` 与 `hv-analysis` 源自
 [KKKKhazix/Khazix-Skills](https://github.com/KKKKhazix/Khazix-Skills)，按 MIT License 使用。
-`leader` 与 `hv-analysis` 固定导入提交
+`hv-analysis` 固定导入提交
 [`30c131e`](https://github.com/KKKKhazix/Khazix-Skills/commit/30c131ee3d804db7b31e4951c62018d5bde27e08)，
 并做了本仓库的安全和跨客户端适配。`neat-freak` 基于上游 v3.0.0（提交 `2b4a645`，
-2026-07-20）继续维护，保留跨客户端同步与「待办 → `session-log` → `zettel-distill`」收尾链约定；平台路径以当前
+2026-07-20）继续维护，保留跨客户端同步约定；平台路径以当前
 官方文档和本仓库 `neat-freak/references/agent-paths.md` 为准，不直接照搬上游的历史路径表。
 
 `grilling` 源自 [mattpocock/skills](https://github.com/mattpocock/skills)，按 MIT License 使用；
@@ -162,7 +158,3 @@
 [`1495d01`](https://github.com/mattpocock/skills/commit/1495d014303e041c51c29f9e442485ba06f5878d)
 的 `skills/productivity/grilling/SKILL.md`，后续修改以本仓库为准；上游的 `grill-me`
 入口层（内容仅为「Run a `/grilling` session」一行）未移植。
-
-`handoff` 为本仓库原生 skill；2026-08-17 吸收同一上游 `skills/productivity/handoff`
-的三条原则（引用不复制、隐去敏感信息、按参数裁剪焦点），并按其 `agents/openai.yaml`
-约定禁用 Codex 隐式触发。上游「交接文档存系统临时目录」一条明确不采；正文以本仓库为准。

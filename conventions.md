@@ -6,10 +6,10 @@
 ## 1. 大小写与分词
 
 - 一律**全小写 snake_case**：目录、文件、frontmatter 字段、slug。
-  例：`llm_session_log/`、`session_log.md`、`project_path`
+  例：`article_archive/`、`project_path`
 - 缩写也小写：`llm` 不写 `LLM`。
 - **例外一**：skill 名（= slash command 名）用 kebab-case——Claude Code 平台要求，
-  name 字段只允许小写字母、数字、连字符。例：`session-log`、`mmd-explain`。
+  name 字段只允许小写字母、数字、连字符。例：`session-search`、`mmd-explain`。
   平台与通行固定名照抄，不套本规范：`SKILL.md`、`CLAUDE.md`、`README.md`、`LICENSE`。
 - **例外二**：`docs/decisions/` 下的决策文件用 kebab-case（`<12 位时间戳>-<英文 slug>.md`，
   见 §13）——时间戳与 slug 之间已经是连字符，全名一种分隔符才读得顺。
@@ -37,33 +37,26 @@
 
 ## 5. 单复数
 
-- 目录一律**单数**：`handoff/`、`diagram/`，不是 `handoffs/`。
+- 目录一律**单数**：`diagram/`，不是 `diagrams/`。
 
 ## 6. 特殊前缀（沿用个人既有习惯）
 
 - `_` 前缀 = 系统/元目录：`_sxg`、`_template`
 - `zzz_` 前缀 = 归档沉底：`zzz_archive_20260702`
 
-## 7. `~/_sxg/` 布局（v1 最小集）
+## 7. `~/_sxg/` 旧档
 
-```
-~/_sxg/
-├── llm_session_log/                      # 全局 session 归档
-│   ├── index.md                          # 倒序索引表
-│   └── {YYYYMMDDHHMM}_{project}_{slug}.md
-└── handoff/
-    └── {project}.md                      # 每项目一份，pickup 按项目名找
-```
+`~/_sxg/llm_session_log/`（手写的会话摘要）和 `~/_sxg/handoff/`（交接文档）2026-12-24 起不再写入，
+原有文件原地保留，不删、不迁、不改名。找以前的对话用 `session-search` 直接搜原始记录，没做完的活看
+中央看板。
 
-其余目录等真的需要时再加；加之前先在本文件登记。
-
-## 8. 归档文件名模板
+## 8. 带时间戳的文件名
 
 `{YYYYMMDDHHMM}_{project}_{slug}.md`
 
 - 例：`202607021430_quantalpha_consistency_gate.md`
 - `project`：项目根目录名 snake_case 化（全小写，`-` → `_`）
-- `slug`：≤40 字符，snake_case，纯 ASCII，从 session 标题派生
+- `slug`：≤40 字符，snake_case，纯 ASCII
 
 ## 9. skill 写法
 
@@ -86,15 +79,11 @@
 
 ## 10. 存量数据兼容
 
-规范生效（2026-07）前写入的文件**不强制改名**：旧格式 session log 文件名
-（`[{project}]{YYMMDDHHMM}_{slug}.md`）、个别项目根的 `HANDOFF.md`。
-skill 读取时兼容两代命名，新写入一律用新规范。
-目录名例外：集群上 `LLM_session_log/` → `llm_session_log/`、`INDEX.md` → `index.md`
-需要改名一次（Linux 大小写敏感，skill 按新名寻址），目录内文件不动。
+规范生效（2026-07）前写入的文件**不强制改名**，新写入一律用新规范。
 
 ## 11. 本仓库（claude_skills）的 commit 模块名
 
-- 模块 = **skill 目录名**（kebab-case），如 `[session-log]`、`[git-workflow]`。
+- 模块 = **skill 目录名**（kebab-case），如 `[session-search]`、`[git-workflow]`。
 - 改 `global/` 下跨 skill 规则时用 `[global]`；改 `conventions.md`、`.gitignore` 等仓库级用 `[Repo]` 或 `[global]`。
 - 完整工作流见 `git-workflow/references/git.md`。
 
@@ -122,7 +111,7 @@ skill 读取时兼容两代命名，新写入一律用新规范。
      改旧节这一行。
   2. 一句 Y-statement：在〈场景〉下，面对〈顾虑〉，选〈方案〉、否〈选项〉，以达〈目标〉，接受〈代价〉。
   3. 否决理由：若干条，有就写——这是防重议的弹药，Y-statement 装不下的细节放这里。
-  4. 出处：卡号 / commit / 会话归档文件名。
+  4. 出处：卡号 / commit / 会话号。
 - 不写：卡片状态、交付流水、实现细节（git log 与看板已有）。
 
 **形态**——同一套写法，两种落盘方式；动笔前先看这个项目已经是哪种，照它写，不要在一个项目里混用：

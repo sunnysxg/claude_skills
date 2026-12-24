@@ -2,7 +2,7 @@
   "version": 1,
   "supported_platforms": ["windows", "linux"],
   "source_root": ".",
-  "retired_skills": ["lq"],
+  "retired_skills": ["lq", "session-log", "leader", "handoff", "pickup", "playground"],
   "native_clients": {
     "claude": "~/.claude/skills",
     "opencode": "~/.claude/skills"
@@ -94,30 +94,8 @@
       }
     },
     {
-      "name": "handoff",
-      "source": "handoff",
-      "platforms": ["windows", "linux"],
-      "targets": ["cursor", "codex", "antigravity"],
-      "compatibility": {
-        "cursor": "compatible",
-        "codex": "compatible",
-        "antigravity": "tested"
-      }
-    },
-    {
       "name": "hv-analysis",
       "source": "hv-analysis",
-      "platforms": ["windows", "linux"],
-      "targets": ["cursor", "codex", "antigravity"],
-      "compatibility": {
-        "cursor": "compatible",
-        "codex": "compatible",
-        "antigravity": "compatible"
-      }
-    },
-    {
-      "name": "leader",
-      "source": "leader",
       "platforms": ["windows", "linux"],
       "targets": ["cursor", "codex", "antigravity"],
       "compatibility": {
@@ -148,39 +126,6 @@
         "cursor": "compatible",
         "codex": "tested",
         "antigravity": "compatible"
-      }
-    },
-    {
-      "name": "pickup",
-      "source": "pickup",
-      "platforms": ["windows", "linux"],
-      "targets": ["cursor", "codex", "antigravity"],
-      "compatibility": {
-        "cursor": "compatible",
-        "codex": "compatible",
-        "antigravity": "compatible"
-      }
-    },
-    {
-      "name": "playground",
-      "source": "playground",
-      "platforms": ["windows", "linux"],
-      "targets": ["cursor", "codex", "antigravity"],
-      "compatibility": {
-        "cursor": "compatible",
-        "codex": "compatible",
-        "antigravity": "compatible"
-      }
-    },
-    {
-      "name": "session-log",
-      "source": "session-log",
-      "platforms": ["windows", "linux"],
-      "targets": ["cursor", "codex", "antigravity"],
-      "compatibility": {
-        "cursor": "tested",
-        "codex": "tested",
-        "antigravity": "tested"
       }
     },
     {

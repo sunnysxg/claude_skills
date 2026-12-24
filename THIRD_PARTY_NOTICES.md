@@ -2,9 +2,9 @@
 
 ## KKKKhazix/Khazix-Skills
 
-本仓库中的 `neat-freak`、`leader` 与 `hv-analysis` 包含或改编自 [KKKKhazix/Khazix-Skills](https://github.com/KKKKhazix/Khazix-Skills)。
+本仓库中的 `neat-freak` 与 `hv-analysis` 包含或改编自 [KKKKhazix/Khazix-Skills](https://github.com/KKKKhazix/Khazix-Skills)。
 
-`leader` 与 `hv-analysis` 固定导入自提交 [`30c131ee3d804db7b31e4951c62018d5bde27e08`](https://github.com/KKKKhazix/Khazix-Skills/commit/30c131ee3d804db7b31e4951c62018d5bde27e08)，并在本仓库中做了安全边界、依赖策略、文件覆盖保护和跨客户端兼容调整。
+`hv-analysis` 固定导入自提交 [`30c131ee3d804db7b31e4951c62018d5bde27e08`](https://github.com/KKKKhazix/Khazix-Skills/commit/30c131ee3d804db7b31e4951c62018d5bde27e08)，并在本仓库中做了安全边界、依赖策略、文件覆盖保护和跨客户端兼容调整。
 
 MIT License
 

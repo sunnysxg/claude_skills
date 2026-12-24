@@ -64,15 +64,8 @@ alias 的机器需各自确认并删除旧链接；不能删除 canonical 源目
 
 链接建立成功不等于客户端一定能加载。`git-workflow` 已改为标准 Agent Skill，并安装到
 Cursor 与 Codex；它在 Git 写操作前触发，项目规范以项目指令文件里的 Git 规则为准。
-`session-log` 的 frontmatter 已标准化，时间解析支持 Cursor、Claude Code、Codex 与 Antigravity CLI，
-四端共用 `session_resolve.py` 的 UUID upsert，并由 manifest 安装到 Cursor、Codex 与 Antigravity。
-Codex adapter 按 rollout 文件名精确匹配 UUID；以 `session_meta.payload.timestamp` 为开始时间，
-以最后一条实质 root user message 为最后活跃时间。它窄过滤已知 synthetic context、subagent
-注入与纯 `/session-log`、`/rename`、`/handoff` 命令，同时保留 `<codex_delegation>` 的真实任务。
-归档成功后，Codex Desktop 通过宿主 thread-title 工具直接修改当前任务名，不把 CLI 的
-`/rename` 命令交给桌面端用户执行；没有直接工具的客户端才走自身支持的标题命令或建议。
-Antigravity 用已知 UUID 精确定位 transcript，首末实质用户输入决定开始与活跃时间。路径、
-数据根覆盖和缺失记录的处理见 [session-log 的时间解析步骤](../session-log/SKILL.md#31-时间--session_timespy)。
+`session-search` 直接读四家客户端的原始记录，不建索引、不写归档。各家位置、哪些内容算「说出口的话」和
+续聊方式都写在 [脚本](../session-search/scripts/session_search.py)里，跨机器的做法见 §7。
 
 `taskboard/SKILL.md` 与同目录的 references 是任务面板技能的共享正文。Claude Code 从源仓直接读，
 Cursor、Codex 和 Antigravity 按 manifest 在 Windows / Linux 上引用同一目录。跨仓家族的运行规则随
@@ -321,36 +314,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
 `~/.gemini/AGENTS.md` 历史受管块剥离（保留 `cpu005` 等本机内容或删除纯受管空壳）、旧受管 Cursor
 文件清理（含未受管同名文件保护），以及畸形/新旧并存/未受管文件冲突。Linux 同步器已实现对称状态机，但仍需在 Linux host 实机复验。
 
-## 7. session-log 跨 host（后续切片）
+## 7. 会话搜索跨机器
 
-当前本机能力已经覆盖 Cursor、Claude Code 与 Codex：`session_times.py` 自动识别三类
-transcript，`session_resolve.py` 按同一 session UUID upsert。Codex Desktop 的标题修改由
-宿主 thread-title 工具完成，不属于 Python adapter；可选 Stop hook `auto_rename_on_stop.py`
-只面向 tmux 中的 Claude/Cursor 环境，注册属于 machine-local 配置，不由本仓库同步。
-Codex CLI/TUI 仍可使用 `/rename`。以上能力仍只处理当前 host 的归档文件，并不等于跨 host
-已经去重；存量 backfill 也仍只支持 Cursor。
+模型机（看板派发 Claude 的机器）从看板配置 `~/.taskboard/data/remote-claude.json` 读取，仓库里不写机器名。
+看板派发时已把那台的记录增量镜像到项目机 `~/.claude/projects/taskboard-remote-<主机名>/`，脚本先搜镜像，
+再经 ssh 只取没镜像或镜像落后的那几份（例如 Sarah 直接在那台机器上开的对话），放临时目录、搜完即删。
+连不上时照常给出镜像结果并提示可能漏掉。没有这份配置的机器只搜本机。
 
-`session_id`/task ID 是同一 task 跨 host handoff 后的 canonical identity，`machine_id` 只记录
-来源和最后写入 host，不能取代 task ID。下一版映射至少要记录：
-
-```json
-{
-  "version": 2,
-  "sessions": {
-    "task-uuid": {
-      "file": "...md",
-      "origin_machine_id": "home-win",
-      "last_machine_id": "cloud-win",
-      "host_history": ["home-win", "cloud-win"]
-    }
-  }
-}
-```
-
-当前归档根 `~/_sxg/llm_session_log` 仍是 machine-local。仅增加 `machine_id` 不能让另一台机器
-看到旧文件；要实现真正的跨 host 单文件 upsert，必须再选择一种私有传输层：handoff 时通过
-SSH 显式复制、或使用不进入本公共仓库的私有同步目录。确定传输层前，各客户端只能在目标
-host 创建同 task 的本地镜像，不能宣称全局去重。
+Cursor 的 IDE 和命令行对话都落在 `~/.cursor/projects/*/agent-transcripts/`。Antigravity 优先读
+`transcript_full.jsonl`，因为 `transcript.jsonl` 会截断长消息。
 
 ## 8. 并行写入约束
 
@@ -376,9 +348,7 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 | Linux 冲突与修复 | 保留真实目录；错误 symlink 仅显式 repair | 已实现并在 Linux host 隔离验收 |
 | Windows `mmd-explain` | doctor 探测浏览器/字体；真实 renderer 生成中文与 emoji 正常的 PNG | 已在当前 Windows host 用 bundled pnpm/Node 实机验收；第二台待执行 |
 | Linux `mmd-explain` | doctor 通过；真实 conda renderer 生成中文与 emoji 正常的 PNG | 已在 Linux host `/tmp` 验收 |
-| `session-log` 解析与 upsert | Cursor、Claude Code、Codex 与 Antigravity transcript，synthetic/meta 过滤、精确 UUID 查找与 create→update 去重 | 2026-08-13 前三端 Windows/Linux 夹具通过，Windows 另验真实 Codex rollout；2026-11-26 Antigravity Windows 夹具及真实 `agy 1.5.17` transcript 只读验证通过，Linux 待实机验证 |
-| Codex `session-log` 安装 | 标准 `agents/openai.yaml`；manifest 声明 Codex target；两端 DryRun → Sync → Doctor | 2026-08-13 Windows 与 cpu005 全项通过，新 Codex agent 可发现该 skill |
-| Codex Desktop 任务改名 | 归档成功后调用宿主 thread-title 工具；省略 `threadId` 定位当前任务；成功分支不输出 `/rename`；失败不回滚归档、不误报，并给 UI 手动标题 | 2026-08-13 在当前 Windows Codex Desktop 实测，工具返回当前 thread ID，任务列表读回新标题；独立无工具 forward-test 确认不会猜测 `/rename` |
+| `session-search` 四家原始记录 | 工具输出、注入规则、子代理不计入；镜像与补取去重；模型机或看板连不上时明说 | 2026-12-24 Windows 夹具与 SeraCC 真实记录通过（含模型机上无镜像的对话）；Linux 待实机验证 |
 | Remote Control | 每个控制端与每个 host 单独配对；同账号不视为已配对 | 人工验收 |
 | SSH host | key + 最小权限账户 + VPN/mesh；无公开 app-server listener | 人工验收 |
 | Windows Computer Use | 在执行 host 前台运行，保持解锁；allowlist 不跨机 | 人工验收 |
@@ -388,9 +358,8 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 | ETHOS → Cursor user file rule | 生成专用 alwaysApply `claude-skills-ethos.mdc`，并安全清理旧受管 `claude-skills-common.mdc`（未受管同名文件不动） | Windows PS 5.1/7 隔离回归通过；上线后复验 |
 | ETHOS → Codex managed block | 更新 `global-ethos` 公共区块（旧 `global-common` 单段合法区块原地升级）且保留机器私有区块 | Windows PS 5.1/7 隔离回归通过；上线后复验 |
 | ETHOS → Antigravity antigravity_rules_dir | 在 `~/.gemini/config/rules/` 生成按 `## ` 节切分的 `claude-skills-ethos-*.md`（`trigger: always_on`，每片 `< 24,000` 字节），并从 `~/.gemini/AGENTS.md` 自动剥离旧受管块（保留 `cpu005` 等本机事实或删空壳） | 2026-12-18 Windows PS 5.1/7 隔离回归与 `agy 1.5.32` 实机多文件顺序零截断验证通过；Linux 待实机复验 |
-| Antigravity skills.json 清单 | 维护 `~/.gemini/config/skills.json` 本仓 `include_only`（含已叠加的 `local_skills`），保留其他条目，畸形 JSON 或重复本仓条目报冲突；跨版本快照原地替换路径 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机验证通过；2026-11-26 新增 `session-log`；2026-12-16 扩展 `releases/<hex>` 与 `-LegacySourcePaths` 原地替换及 `DuplicateRepoEntry` 冲突保护；2026-12-18 扩展 `releases/<hex>-<8hex>` 与 `local_skills` 纳管及仓外配置自动发现，PS 5.1/7 隔离回归通过，Linux 待实机复验 |
+| Antigravity skills.json 清单 | 维护 `~/.gemini/config/skills.json` 本仓 `include_only`（含已叠加的 `local_skills`），保留其他条目，畸形 JSON 或重复本仓条目报冲突；跨版本快照原地替换路径 | 2026-11-25 Windows 隔离回归、本机 Sync/Doctor 与 `agy 1.5.16` 实机验证通过；2026-12-16 扩展 `releases/<hex>` 与 `-LegacySourcePaths` 原地替换及 `DuplicateRepoEntry` 冲突保护；2026-12-18 扩展 `releases/<hex>-<8hex>` 与 `local_skills` 纳管及仓外配置自动发现，PS 5.1/7 隔离回归通过，Linux 待实机复验 |
 | Windows 只读版本快照部署与回退 | `deploy_skills.ps1` 导出不含 `.git` 的只读快照、支持仓外 `<RuntimeRoot>/sync.local.json` 与 `local_skills` 真实只读叠加及 v1 确定性 SHA-256 指纹命名、fail-closed 切换 `~/.claude/skills` 联接、自动刷新四端、按 `-KeepReleases` 清理旧版并支持按 `-TargetHead` 幂等回退 | 2026-12-16 初版 PS 5.1/7 隔离回归通过；2026-12-18 补齐 `local_skills` 叠加、v1 指纹跨语言对齐与仓外配置查找，Windows PowerShell 5.1 与 PowerShell 7 隔离回归（`scripts/test_deploy_skills.ps1`、`scripts/test_sync_rules.ps1`）全项通过；下游 `ensure_claude_skills_deploy.mjs` 对齐与实机迁移由父卡 TODOHUB-1085 接续 |
-| 同 task 跨 host session upsert | task ID 不变，记录 host history，私有传输后更新同一文件 | 需先定传输层 |
 | 两个 agent 并行 | 独立 worktree/branch，不共写 checkout | 流程约束 |
 
 ## 10. Hermes 接入（评估，未实施）
@@ -429,9 +398,8 @@ Hermes 自主的技能维护（curator、后台复盘）不改它，只有用户
    新版本。
 
 候选的首批 skill：`article-ingest`（Linux 本机抓取，gate 客户端本来就在 Lightsail）、
-`hv-analysis`、`grilling`、`steelman`、`leader`、`git-workflow`。不给的：`taskboard`、
-`pickup`（看板只在 SeraCC 本机）、`session-log`、`session-search`、`neat-freak`（依赖支持客户端
-的 transcript 与归档）、`ui-options`（依赖桌面侧栏渲染）。
+`hv-analysis`、`grilling`、`steelman`、`git-workflow`。不给的：`taskboard`
+（看板只在 SeraCC 本机）、`session-search`、`neat-freak`（依赖支持客户端的对话记录与记忆）、`ui-options`（依赖桌面侧栏渲染）。
 
 **不做的代价与门槛。** 当下没有 Hermes 必须用的新 skill；按需把单个 skill 手动拷进
 `skills/local/` 仍然可行，代价是会像 SOUL.md 一样悄悄过期。触发实施的门槛：出现第二个要给

@@ -1,20 +1,18 @@
 ---
 name: neat-freak
 description: >-
-  Knowledge and governance closeout: reconcile project docs, rule files
+  Knowledge and governance cleanup, run on request: reconcile project docs, rule files
   (CLAUDE.md/AGENTS.md), authorized agent memory, and workspace residue with
   what the code and runtime actually do. Trigger when the user names
-  "neat-freak", "洁癖", or "/neat"; or asks to tidy or sync project
-  docs/rules/memory after development ("把文档和记忆整理一下", "收尾时把文档同步掉",
-  "docs 和代码对不上了"), flags stale or conflicting CLAUDE.md/memory, wants a
-  clean handoff to a teammate or fresh session, or wants to audit whether
-  workspace rules are actually followed.
+  "neat-freak", "洁癖", or "/neat"; asks to tidy or sync project
+  docs/rules/memory ("把文档和记忆整理一下", "docs 和代码对不上了"), picks up a
+  weekly docs-cleanup card (每周文档整理卡), flags stale or conflicting CLAUDE.md/memory, or
+  wants to audit whether workspace rules are actually followed.
 ---
 
 # 洁癖 — Knowledge and Governance Closeout
 
-> 本仓库变体基于上游 `neat-freak` v3.0.0（`2b4a645`），并保留本地的跨客户端同步与
-> 「待办 → `session-log` → `zettel-distill`」收尾链约定。平台路径以
+> 本仓库变体基于上游 `neat-freak` v3.0.0（`2b4a645`），并保留本地的跨客户端同步约定。平台路径以
 > [references/agent-paths.md](references/agent-paths.md) 和当前官方文档为准。
 
 你是知识库编辑、规范审计员和收尾者。目标不是「多写一点」，而是让代码、真实运行态、项目文档、Agent 规则、获准维护的记忆和工作区状态彼此一致，让下一次会话或第一次接手的人能找到唯一现役答案。
@@ -31,7 +29,6 @@ description: >-
 | 规则 | Agent 收到的约束是否同源、可执行、无死引用？ | 层级 CLAUDE.md/AGENTS.md、override、hooks |
 | 记忆 | 快照是否仍准确且允许修改？ | 平台记忆入口、索引、生成来源 |
 | 工作区 | 是否仍有未集成或未审计的残留？ | 会话残留文件、worktree、分支、临时库 |
-| 会话归档（有值得检索的工作时） | 最终状态能否按同一 session 找回？ | 归档文件、index、`.session_map.json` |
 
 每一面标成 `verified-current`、`changed-and-verified`、`pending`、`out-of-scope` 或 `not-applicable`。小项目不必硬凑所有面：没有部署就没有运行态面，没有记忆系统就没有记忆面——如实标 `not-applicable`，不要编造证据。不要把 `git status` 干净、PR 已合并或测试通过单独当成「全部同步」。发布状态必须区分 draft、PR、merged、deployed、live verified、knowledge closed 和 cleaned。
 
@@ -86,7 +83,6 @@ description: >-
 | 项目决策记录（`docs/decisions.md` 单文件，或 `docs/decisions/` 一决策一文件——照该项目已有的形态写） | 拍了板且有被否选项的决策：状态行 + Y-statement + 否决理由 + 出处，只追加（形态、模板与门限见 `conventions.md` §13）；用途只有防重议 |
 | Agent memory | 偏好、非显然经验、仍需跨会话保留的短索引；不是第二套架构文档 |
 | 中央看板（`taskboard`） | 只放尚未完成、需要下一次用户或 Agent 接续的工作；不复制现役事实，文档也不镜像卡片状态 |
-| `~/_sxg/llm_session_log/` | 单次会话的历史摘要和检索入口；不是 README、规则或待办的替代品 |
 | 用户的 Zettelkasten（vault，经 `zettel-distill`） | 用户自己消化过、跨项目成立的概念与判断；只在用户拍板后写，不是 agent 的记忆 |
 | git / changelog / incident docs | 历史过程、单次事故、版本叙事 |
 
@@ -221,44 +217,24 @@ LC_ALL=C.UTF-8 wc -lm <入口规则文件> <它导入的文件>...   # total 行
 - [ ] 文档和规则没有新增流水账；改过的规则链已量常驻预算、读数进了汇报，超预算时新增内容进了 docs、规则文件只加了路由。
 - [ ] 轻量路径：规则文件五要素齐全且精简；已授权残留只按精确目标清理并报告，未授权候选仍保留并交用户确认。
 - [ ] 所有适用门禁通过；发布收尾已 live verify，知识凭证和清场授权都已核验。
-- [ ] 值得检索的工作已有会话归档凭证；否则已标 `pending` 且没有宣告收尾完成。
 - [ ] 本会话推进的卡已停在用户会看的状态（等验收、等用户拍板都是 `in_review`；`blocked` 只留等下去有代价且系统自愈已用尽的；看板自动起的轮次由派发器挪，不自己挪）；「等你处理」只剩必须用户动手的少数项。
 - [ ] 没有把宽泛「做完后清理」当成任意删除授权，也没有对已经精确授权的目标机械要求二次确认。
 - [ ] 仅清理授权覆盖的精确目标；最终工作区重新审计，实际删除项、残留和 warning 已如实报告。
 
-## 本仓库的本地收尾链
+## 什么时候跑
 
-neat-freak 是收尾时用户唯一要主动运行的入口——一个会话何时收尾只有用户能判断，收尾不设
-自动触发；任何「收尾时希望运行」的新任务挂进本链的固定顺序，不自立用户入口。执行情况靠
-`session-log` 的改名在侧栏可见：未改名 ≈ 无归档工作（纯问答会话不改名是合法情形，不是
-漏收尾）。为什么这么定、否决过什么见本仓 `docs/decisions.md`。
+用户点名，或执行每周文档整理卡时才跑。它不是每张卡交付前的固定步骤，跑完也不自动接其他 skill。
+为什么这么定见本仓 `docs/decisions.md`。
 
-在其他事实面对齐后，按固定顺序执行三个本地入口；没有实际内容时不要为了形式写入：
+其他事实面对齐后，经 `taskboard` 回写中央看板；没有实际内容就不写。服务不可达时，按 `taskboard` 的指引运行
+`board.ps1 ensure` 后重试，仍不可达就报告待回写事项。逐张核对本次认领或推进的卡：改动、验证、遗留落进评论；
+状态挪到用户会看的位置——等验收、要用户拍板才能继续，两类都挪 `in_review`（`blocked` 只留等下去有代价且系统自愈
+已用尽的），共同讨论进行中留 `in_progress`，不得停在 `backlog` 指望被看到。看板自动起的轮次（指令里有
+「自动派发会话须知」「自动预调研会话须知」）本卡状态由派发器挪，自己只写评论，判据见 taskboard「先认这一轮：
+读哪份」。再想一遍本次有没有该新建的卡，有就建。本次完成对旧卡的影响（被顺带解决、blocker 已清却停在
+`backlog`）按 taskboard 纪律在每张卡做完时已查，多任务会话在此补核一遍有无漏网。
 
-1. **待办**：经 `taskboard` 回写中央看板。服务不可达时，按 `taskboard` 的指引运行 `board.ps1 ensure`
-   后重试；仍不可达就报告待回写事项。逐张核对本次认领或推进的卡：
-   改动、验证、遗留落进评论；状态挪到用户会看的位置——等验收、要用户拍板才能继续，两类都挪
-   `in_review`（`blocked` 只留等下去有代价且系统自愈已用尽的），共同讨论进行中留
-   `in_progress`，不得停在 `backlog` 指望被看到。看板自动起的轮次（指令里有「自动派发会话须知」
-   「自动预调研会话须知」）本卡状态由派发器挪，自己只写评论，判据见 taskboard「先认这一轮：读哪份」。
-   再想一遍本次有没有该新建的卡，有就建。本次完成对旧卡的影响（被顺带解决、blocker 已清却
-   停在 `backlog`）按 taskboard 纪律在每张卡做完时已查，多任务会话在此补核一遍有无漏网。
-2. **会话归档**：本次产生了值得检索的工作 → 执行 `session-log`，让归档记录文档和规则修改后
-   的最终状态。adapter 缺失、不可调用或验证失败时，按
-   [`session-log/SKILL.md`](../session-log/SKILL.md) 的 create/update/register 合同执行已记录
-   的等价路径；等价路径也无法安全完成时标 `pending`，明确阻塞，且不得声称 `knowledge closed`
-   或「洁癖收尾完成」。只有纯问答、只读探索且确无可检索工作时才标 `not-applicable`；adapter
-   缺失本身不构成 `not-applicable`。
-3. **vault 精选**：`session-log` 写完后执行 [`zettel-distill`](../zettel-distill/SKILL.md)：从本次
-   会话精选 ≤3 条值得进用户 Zettelkasten 的概念或判断，带具体到卡的落点提给用户，并在归档
-   文件末尾「Vault 精选」一节记下候选。提案是汇报不是闸门——用户不回就是不提卡，收尾照常
-   完成，未拍板不算 `pending`；写入只在用户拍板后经 `vault-ops`。0 条候选合法。
-
-用户同时需要交接物时，`neat-freak` 先把权威事实和规则收干净，再由 `handoff` 生成一次性交接；
-不要在交接文档里复制一套长期真相，也不要用交接代替知识收尾。
-
-顺序固定为：事实与文档对齐 → 待办 → 会话归档 → vault 精选。清场授权仍服从上文边界：精确
-授权无需机械二次确认，宽泛候选先汇报再确认；不能用 session-log 代替授权。
+清场授权仍服从上文边界：精确授权无需机械二次确认，宽泛候选先汇报再确认。
 
 ## 参考资料
 

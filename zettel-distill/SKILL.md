@@ -1,27 +1,25 @@
 ---
 name: zettel-distill
 description: >-
-  会话收尾时从本次对话里挑出值得记进用户 Obsidian Zettelkasten（她的卡片笔记库）的点，给出
-  具体的落点提案供她拍板。默认在 neat-freak 收尾链的 session-log 之后触发；用户单独问这次有
-  什么值得进库、要不要提卡、精选进 vault 时也用。
+  从本次对话里挑出值得记进用户 Obsidian Zettelkasten（她的卡片笔记库）的点，给出具体的落点
+  提案供她拍板。用户点名 zettel-distill，或问这次有什么值得进库、要不要提卡、精选进 vault 时
+  使用。
 ---
 
-# zettel-distill — 收尾时的 vault 精选
+# zettel-distill — vault 精选
 
-neat-freak 是 agent 侧的持久化（文档、规则、记忆、归档），缺人侧的一层：本次会话里有没有
-几条用户**真正消化得了、值得长期记住**的东西，该进她自己的 Zettelkasten。本 skill 补这一层：
-精选、给落点、等拍板、写入、回填。核心原则是**精选不是倾倒**——一股脑进 vault 的不是她的
+用户点名时，从本次会话里挑出几条她**真正消化得了、值得长期记住**的东西，提议放进她自己的
+Zettelkasten：精选、给落点、等拍板、写入。核心原则是**精选不是倾倒**——一股脑进 vault 的不是她的
 东西；每条候选必须带「为什么值得记」，宁少勿多，0 条是合法且常见的结果。
 
 设计缘由与拍板记录见 [references/design.md](references/design.md)。
 
 ## 何时跑
 
-- neat-freak 本地收尾链的最后一环：事实与文档对齐 → 看板 → `session-log` → 本 skill。
-  session-log 先把归档写完，本 skill 只在归档文件末尾「Vault 精选」一节留痕。
-- 用户单独问「这次有什么值得进库」时也可直接跑，此时没有 session log 就不回填。
+- 只在用户点名时跑：她说这个 skill 的名字，或问「这次有什么值得进库」「要不要提卡」。不接在别的
+  skill 后面自动触发。
 - **提案是汇报，不是闸门**：写入只在用户明确回复要哪几条之后；用户不回就是不提卡，
-  收尾照常算完成，不追问、不重发。
+  不追问、不重发。
 
 ## 1. 筛候选：双门 + 上限
 
@@ -31,7 +29,7 @@ neat-freak 是 agent 侧的持久化（文档、规则、记忆、归档），�
   **哪个具体的未来情境**会指向它。写不出具体的指向者，就还不需要独立身份，不提。
 - **层门**（vault 卡 `2201-2 持久化是分层的`）：它讲的是用户怎么看世界——概念、判断、跨项目
   成立的机制。不是 agent 该怎么干活（那归 COMMON / 项目规则 / agent memory），不是项目事实
-  （归 docs / 看板），不是一次性诊断或过程记录（归看板评论 / session log）。
+  （归 docs / 看板），不是一次性诊断或过程记录（归看板评论）。
 
 上限 3 条。宁可晚提不早提：提升便宜、降级贵（同 `1-3-2` 的判据）。0 条时写「本次无候选」，
 不硬凑，理由同 neat-freak「本次没有新教训」是合法结果。
@@ -75,34 +73,16 @@ neat-freak 是 agent 侧的持久化（文档、规则、记忆、归档），�
 
 末尾一句话：请回复要记哪几条或改哪里；不回就都不提。**只发一次**。
 
-## 5. 记入 session log
-
-在 session-log 本轮写好的归档文件末尾追加或更新 `## Vault 精选` 一节，一候选一行：
-
-```markdown
-## Vault 精选
-
-- [候选] 命题 → 落点（作者）
-- 本次无候选            ← 0 条时只写这一行
-```
-
-- 文件路径沿用本轮 `session-log` 的 `target_path`；上下文丢失时按 `session_id` 查
-  `~/_sxg/llm_session_log/.session_map.json`。
-- 只动这一节：不改其他节、不重跑 session-log 脚本、不动 `index.md`。
-- 用户从未回复：行保持 `[候选]`，含义即「未提」，不必回填。
-
-## 6. 用户拍板后
+## 5. 用户拍板后
 
 - 写入**只经 vault-ops**：先通过它提供的 `rules` 命令读库内规则（`CLAUDE.md`、`_hermes/claude-code-guide.md`），
   再经其 `create` / `write` 命令创建或写入卡片并完成回读校验。vault-ops 不存在的机器只出提案不写，不另设暂存箱。
-- 写完把 `## Vault 精选` 对应行改成 `- [已写入] 卡名（编号）`，用户否掉的改 `[未提]`。
+- 写完告诉用户写了哪几张：卡名（编号）。
 - 不在这一步追加新候选；用户改了措辞或落点，按她的改。
 
 ## 边界
 
-- 与 neat-freak：它管 agent 侧的持久化面；本 skill 只管 vault，且不改 neat-freak 的完成合同——
-  vault 提案未拍板不算 `pending`。
-- 与 session-log：session-log 归档过程；本 skill 只写它末尾的一节。
+- 与 neat-freak：它管 agent 侧的文档、规则和记忆；本 skill 只管 vault。两者各自点名触发。
 - 与 agent memory：memory 是 agent 的记忆，vault 是用户的；同一条内容不两边都写。
 - 与 vault-ops：它是写入接口和库内规则入口；本 skill 不复述 SOP、不复述库内规则。
 - 不冒充用户写判断类正文；不写 vault 除非用户明确回复。

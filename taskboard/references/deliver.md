@@ -22,10 +22,10 @@ skill 的 git.md），并登记进卡片：`issue update --worktree-path PATH --
 1. **家族复查**：卡属于家族（有父卡）且本卡结论影响兄弟卡的拆分或顺序时，先跑一次
    `taskctl dispatch family review <本卡号> --reason "<影响了什么>"`，系统把复查指令投回父卡
    会话；**自己不去改兄弟卡的关系**（命令与边界见 `taskctl help dispatch family`）。
-2. **收口跟目的地走**：生产卡**先做知识收口**（`neat-freak` → `session-log` → `zettel-distill`
-   提案）；有仓库改动才一并 commit，有候选树则确认 `git status --short` 为空——交付后系统直接上线，不会
-   再回到这个会话，树里残留的未跟踪文件（TODOHUB-291 是 session-log 的时间 JSON）会让发布 saga
-   判脏树反复重试。存量开发卡（目的地 `dev` 已停用，TODOHUB-493）**不收口**，等完成钩子（见 closeout.md）——她可能打回迭代，提前收口白做。
+2. **交付前对齐文档**：本次改动影响到的项目文档和规则当场改好，随候选一并 commit；全项目整理
+   是 `neat-freak` 的事，她点名或每周文档整理卡才跑。有候选树则确认 `git status --short` 为空——
+   生产卡交付后系统直接上线，不会再回到这个会话，树里残留的未跟踪文件会让发布 saga 判脏树反复重试
+   （TODOHUB-291 实撞）。存量开发卡（目的地 `dev` 已停用，TODOHUB-493）等完成钩子（见 closeout.md）。
 3. **干净候选、保留工作树**：有仓库改动才 commit 成干净候选；仅评论或 artifacts 网页按
    SKILL.md「材料交付」处理（todo_hub 自己的卡要做原理留档页的，
    页随候选同笔，见 notes-page.md）；**不自行 merge / push / deploy /

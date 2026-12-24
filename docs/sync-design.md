@@ -70,8 +70,8 @@ Cursor 与 Codex；它在 Git 写操作前触发，项目规范以项目指令�
 `taskboard/SKILL.md` 与同目录的 references 是任务面板技能的共享正文。Claude Code 从源仓直接读，
 Cursor、Codex 和 Antigravity 按 manifest 在 Windows / Linux 上引用同一目录。跨仓家族的运行规则随
 todo_hub 的派发和投递指令更新，技能正文提供[建卡入口](../taskboard/SKILL.md#建卡)和
-[旧卡补挂与交接指引](../taskboard/references/fork-cli.md#旧卡补挂与交接)。子卡验收和家族收口的
-完整判据见 todo_hub `docs/agent/saga.md`「家族」，[回执参考](../taskboard/references/fork-cli.md#子卡交付-ack)
+[旧卡补挂与交接指引](../taskboard/references/fork-cli.md#旧卡补挂与交接)。子卡停住和家族收口的
+完整判据见 todo_hub `docs/agent/saga.md`「家族」，[回执参考](../taskboard/references/fork-cli.md#子卡停住)
 说明怎么提交。交付时统一
 [交汇报](../taskboard/SKILL.md#交汇报)，填法只在 `taskctl help dispatch report`，技能不抄。跨项目的汇报、评论和解释遵循
 [全局合伙人宪章](../global/ETHOS.md#5-结论先行--让做好的事从我视线里消失)。

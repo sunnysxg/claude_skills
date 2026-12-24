@@ -180,7 +180,7 @@ fail-closed 报错，不覆盖），并调用新快照内的 `sync_skills.ps1 -C
 - **非快照独立态**：直接对源码仓跑 `sync_skills.ps1` 且 `local_skills` 指向仓外目录时，Cursor 与
   Codex 按 `source` 建联接，Antigravity 跳过仓外项并输出清晰提示（不把不存在的相对路径写入
   `include_only`）。
-- **跨格式原地替换**：`Get-ReleasesRootFromSource`、`Test-AntigravityRepoEntryMatch` 与
+- **跨格式原地替换**：`Get-ReleasesRootFromSource`、`Test-ManagedSourceRoot` 与
   `Get-ReleaseEntries` 均识别 `^[0-9a-fA-F]{7,40}(?:-[0-9a-fA-F]{8})?$`，支持 `<12位短SHA>` 与
   `<12位短SHA>-<8位指纹>` 之间无缝原地替换与旧版清理；匹配多条时仍报 `DuplicateRepoEntry`
   冲突不覆盖。

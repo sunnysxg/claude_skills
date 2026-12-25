@@ -99,6 +99,54 @@ class WechatTailTests(unittest.TestCase):
                 self.assertEqual(a.trim_wechat(note + "\n\n后记"), note + "\n\n后记")
 
 
+class WechatFormulaTests(unittest.TestCase):
+    """data-formula nodes: SVG in the page, LaTeX in the attribute (CLAUDESKILLS-117)."""
+    nested = ('<span style="cursor:pointer;" data-formula="{0}"><span data-formula="{0}">'
+              '<svg><g><path d="M1"/></g></svg></span></span>')
+    motion = ("\\begin{aligned}\n\\dot{\\mathbf p}(t)&amp;=\\mathbf v(t),\\\\\n"
+              "m\\dot{\\mathbf v}(t)&amp;=m\\mathbf g.\n\\end{aligned}\n")
+
+    @staticmethod
+    def fake_defuddle(html_path, as_json=False):
+        """Drop SVG and tags the way defuddle does, and escape backslashes like its Markdown step."""
+        text = a.re.sub(r"<svg.*?</svg>|<script.*?</script>", "", Path(html_path).read_text(encoding="utf-8"), flags=a.re.S)
+        text = a.re.sub(r"</?(?:p|section)\b[^>]*>", "\n\n", text)
+        return a.html.unescape(a.re.sub(r"<[^>]+>", "", text)).replace("\\", "\\\\")
+
+    def convert(self, content, convert=None):
+        page = ('<script>var msg_title = \'T\'; var ct = "1798000000";</script>'
+                f'<div id="js_content"><p>{"正文" * 120}</p>{content}</div>')
+        with patch.object(a, "classify", return_value=("article", "")), \
+                patch.object(a, "defuddle", side_effect=convert or self.fake_defuddle):
+            return a.process({"html": page, "http": 200}, "https://mp.weixin.qq.com/s/x")["body"]
+
+    def test_nested_inline_and_block_formula_appear_once(self):
+        body = self.convert("<p>设羽毛球的三维位置为&nbsp;" + self.nested.format("\\mathbf p(t)") + "，速度为"
+                            + self.nested.format("\\mathbf v(t)") + "。</p>\n"
+                            f'<section data-formula="{self.motion}" style="display: block;">'
+                            "<section><svg><path/></svg></section></section><p>其中</p>")
+        self.assertIn("三维位置为\xa0$\\mathbf p(t)$，速度为$\\mathbf v(t)$。", body)
+        block = "$$\n" + self.motion.replace("&amp;", "&").strip() + "\n$$"
+        self.assertIn("\n\n" + block + "\n\n", body)
+        self.assertEqual([body.count(x) for x in ("$\\mathbf p(t)$", "\\begin{aligned}", "FORMULA")], [1, 1, 0])
+
+    def test_adjacent_table_and_void_formulas_stay_parseable(self):
+        body = self.convert('<p>由<img data-formula="a"><img data-formula="b">2 得</p>')
+        self.assertIn("由$a$ $b$ 2 得", body)
+        body = self.convert('<p>| <span data-formula="\\|x\\|_2">x</span> | <span data-formula="|y|">y</span> |</p>')
+        self.assertIn("| $\\Vert x\\Vert _2$ | $\\vert y\\vert $ |", body)
+
+    def test_formula_lost_in_conversion_stops_instead_of_leaving_a_gap(self):
+        with self.assertRaises(a.Fail) as caught:
+            self.convert(self.nested.format("E=mc^2"), lambda *_: "正文" * 200)
+        self.assertIn("E=mc^2", caught.exception.payload["detail"])
+
+    def test_page_without_formula_is_untouched(self):
+        page = '<p>价格 $5 | a_b</p><script>x = "data-formula=\\x22m\\x22"</script>'
+        self.assertEqual(a.hide_formulas(page), (page, {}))
+        self.assertEqual(a.restore_formulas("a\r\n$5\\_", {}), "a\r\n$5\\_")
+
+
 class IngestTests(unittest.TestCase):
     def setUp(self):
         real_find = a.importlib.util.find_spec

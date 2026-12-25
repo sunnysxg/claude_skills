@@ -2,8 +2,8 @@
 """article-ingest: archive one article into the Obsidian vault through the create-only gate.
 
 Pipeline (see ../SKILL.md): lookup vault by URL -> fetch HTML with curl + Chrome UA -> classify
-(article / short / verify / deleted) -> defuddle to Markdown -> trim page residue -> drafts with the
-vault frontmatter -> `write` creates _raw + REF (never overwrites).
+(article / short / verify / deleted) -> defuddle to Markdown (data-formula kept as LaTeX) ->
+trim page residue -> drafts with the vault frontmatter -> `write` creates _raw + REF (never overwrites).
 Xiaohongshu: ordered images -> local OCR -> batched source comparison/Markdown repair -> drafts.
 
 Subcommands (all print one JSON object on stdout; progress goes to stderr):
@@ -54,6 +54,7 @@ import tempfile
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -710,6 +711,95 @@ def defuddle(html_path: Path, as_json: bool = False) -> str:
     return r.stdout.decode("utf-8", "replace")
 
 
+VOID_TAGS = {"img", "embed", "input", "source"}
+
+
+class FormulaFinder(HTMLParser):
+    """Outermost data-formula elements as (start, end, latex, display); offsets into the page."""
+
+    def __init__(self, page: str):
+        super().__init__()
+        self.page, self.found, self.open = page, [], None
+        self.line_starts = [0] + [m.end() for m in re.finditer("\n", page)]
+        self.feed(page)
+        self.close()
+        if self.open:
+            raise Fail(1, {"ok": False, "status": "convert_failed",
+                           "detail": f"unclosed formula element: {self.open['latex'][:80]}"})
+
+    def position(self) -> int:
+        line, column = self.getpos()
+        return self.line_starts[line - 1] + column
+
+    def handle_starttag(self, tag, attrs):
+        if self.open:
+            self.open["depth"] += tag == self.open["tag"] and tag not in VOID_TAGS
+            return
+        attrs = dict(attrs)
+        latex = (attrs.get("data-formula") or "").replace("\xa0", " ").strip()
+        if not latex:
+            return
+        display = (tag in ("section", "div", "p", "figure") or "\\begin{aligned}" in latex
+                   or bool(re.search(r"display:\s*block", attrs.get("style") or "")))
+        start = self.position()
+        if tag in VOID_TAGS:
+            self.found.append((start, start + len(self.get_starttag_text()), latex, display))
+        else:
+            self.open = {"tag": tag, "depth": 1, "start": start, "latex": latex, "display": display}
+
+    def handle_startendtag(self, tag, attrs):
+        # HTML ignores the slash on span/section; only SVG children really self-close.
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if self.open and tag == self.open["tag"]:
+            self.open["depth"] -= 1
+            if not self.open["depth"]:
+                end = self.page.index(">", self.position()) + 1
+                self.found.append((self.open["start"], end, self.open["latex"], self.open["display"]))
+                self.open = None
+
+
+def hide_formulas(page: str) -> tuple[str, dict]:
+    """Swap each formula for a plain word: defuddle drops the SVG and would escape bare LaTeX."""
+    if "data-formula" not in page:
+        return page, {}
+    prefix = "FORMULA" + uuid.uuid4().hex[:8]
+    out, pos, formulas = [], 0, {}
+    for n, (start, end, latex, display) in enumerate(FormulaFinder(page).found):
+        token = f"{prefix}N{n}E"
+        formulas[token] = (latex, display)
+        out += [page[pos:start], f"<p>{token}</p>" if display else token]
+        pos = end
+    return "".join(out) + page[pos:], formulas
+
+
+def restore_formulas(md: str, formulas: dict) -> str:
+    if not formulas:
+        return md
+    lost = [latex for token, (latex, _) in formulas.items() if token not in md]
+    if lost:
+        raise Fail(1, {"ok": False, "status": "convert_failed",
+                       "detail": f"{len(lost)} of {len(formulas)} formulas lost in conversion, first: {lost[0][:80]}"})
+    token_re = re.compile("|".join(formulas))
+
+    def line(text: str) -> str:
+        alone = text.strip() in formulas
+
+        def one(m):
+            latex, display = formulas[m.group()]
+            if alone:
+                return "$$\n" + re.sub(r"\n\s*\n", "\n", latex) + "\n$$"
+            latex = re.sub(r"\s*\n\s*", " ", latex)
+            if text.lstrip().startswith("|"):   # a bare pipe would split the table cell
+                latex = latex.replace(r"\|", r"\Vert ").replace("|", r"\vert ")
+            # `$a$$b$` and `$a$2` do not parse as inline math
+            gap = " " if re.match(r"[0-9$]|" + token_re.pattern, text[m.end():]) else ""
+            return ("$$" + latex + "$$" if display else "$" + latex + "$") + gap
+        return token_re.sub(one, text)
+    return "\n".join(line(x) for x in md.replace("\r\n", "\n").split("\n"))
+
+
 TRAILING_UI = {"不喜欢", "阅读原文", "轻触阅读原文", "预览时标签不可点", "继续滑动看下一个", "向上滑动看下一个"}
 IMAGE_LINE = re.compile(r"^(!\[[^\]]*\]\([^)]*\)\s*)+$")
 PROMO = re.compile(
@@ -805,13 +895,14 @@ def process(res: dict, url: str) -> dict:
     page = res["html"]
     with tempfile.TemporaryDirectory(prefix="article_ingest_") as td:
         html_path = Path(td) / "page.html"
-        html_path.write_text(page, encoding="utf-8")
+        hidden, formulas = hide_formulas(page) if kind == "article" else (page, {})
+        html_path.write_text(hidden, encoding="utf-8")
         if kind == "short":
             meta = wechat_meta(page, url)
             meta["title"], body = short_markdown(page)
         elif kind == "article":
             meta = wechat_meta(page, url)
-            body = trim_wechat(defuddle(html_path))
+            body = trim_wechat(restore_formulas(defuddle(html_path), formulas))
         else:
             data = json.loads(defuddle(html_path, as_json=True))
             body = (data.get("content") or "").strip()

@@ -17,7 +17,7 @@
 
 | Skill | 说明 |
 |-------|------|
-| `article-ingest` | 文章入 Obsidian 主库。`ingest` 先查重，取源后发现新链接再查。查重失败立即停止，残缺名单不覆盖索引。公众号正文页剪掉文末「不喜欢」等按钮、固定签名推广和投稿合作邮箱，保留独立署名。小红书先用本地 OCR 识字，再由已登录的 Codex 分批对照原图、修复表格、公式及 Markdown 排版，通过质量检查才写。首次用 `setup_ocr.py` 安装识字依赖。图片留在本机 `~/article_archive/`，文字只新建 `_raw/` 与 REF 骨架。已有工作目录用 `resume` 续做或补写 REF。[操作与边界](article-ingest/SKILL.md) |
+| `article-ingest` | 文章入 Obsidian 主库。`ingest` 先查重，取源后发现新链接再查。查重失败立即停止，残缺名单不覆盖索引。公众号正文页剪掉文末「不喜欢」等按钮、固定签名推广和投稿合作邮箱，保留独立署名，公式按原页 LaTeX 保留为 `$…$` / `$$…$$`。小红书先用本地 OCR 识字，再由已登录的 Codex 分批对照原图、修复表格、公式及 Markdown 排版，通过质量检查才写。首次用 `setup_ocr.py` 安装识字依赖。图片留在本机 `~/article_archive/`，文字只新建 `_raw/` 与 REF 骨架。已有工作目录用 `resume` 续做或补写 REF。[操作与边界](article-ingest/SKILL.md) |
 | `git-workflow` | 执行 Git 写操作；按项目指令文件里的 Git 规则执行，没有规则时用保守默认并问一次 |
 | `grilling` | 把一个计划/想法组织成设计树，按轮追问用户直到达成共同理解；每题带推荐答案，事实自查不问用户 |
 | `hv-analysis` | 用横纵分析法研究产品、公司、概念或人物，产出带来源的 Markdown 报告，并在环境已有依赖时安全生成 PDF；不自动触发，用 `/hv-analysis` 显式调用 |

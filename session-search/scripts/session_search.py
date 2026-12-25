@@ -270,21 +270,52 @@ def find_local(who, terms, config):
     return {k: v for k, v in sessions.items() if v and v.hits}
 
 
-def board_cards():
-    """会话号 → [(卡号, 是不是这张卡的工作会话)]。看板连不上返回 None。"""
+class BoardDown(Exception):
+    """taskctl 没装、没连上或执行失败：对话照样列，只是标不出卡号。"""
+
+
+class BoardChanged(Exception):
+    """taskctl 成功返回，但缺了要读的字段：不能当成「没有卡」，整次搜索报错。"""
+
+
+def taskctl(*argv):
     exe = shutil.which("taskctl")
     if not exe:
-        return None
-    run = subprocess.run([exe, "issue", "list", "--archived", "all"], capture_output=True, timeout=60)
+        raise BoardDown("没装 taskctl")
+    try:
+        run = subprocess.run([exe, *argv], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BoardDown(str(error)) from error
     if run.returncode:
-        return None
+        raise BoardDown(run.stderr.decode("utf-8", "replace").strip()[-300:] or f"taskctl 退出码 {run.returncode}")
+    try:
+        return json.loads(run.stdout.decode("utf-8"))
+    except ValueError as error:
+        raise BoardChanged(f"`taskctl {' '.join(argv)}` 的输出不是 JSON：{error}") from error
+
+
+def field(row, key, where, kind=object):
+    """取看板输出里必有的字段；值可以是空，字段不能没有。"""
+    if not isinstance(row, dict) or key not in row:
+        raise BoardChanged(f"{where} 缺 {key}")
+    if not isinstance(row[key], kind):
+        raise BoardChanged(f"{where} 的 {key} 类型不对，读到 {type(row[key]).__name__}")
+    return row[key]
+
+
+def board_cards():
+    """会话号 → {卡号: 是不是这张卡的工作会话}。"""
     cards = collections.defaultdict(dict)
-    for task in json.loads(run.stdout.decode("utf-8"))["tasks"]:
-        for ref in task.get("conversationRefs") or []:
-            known = cards[ref["threadId"]]
-            known[task["identifier"]] = known.get(task["identifier"], False) or bool(ref.get("worker"))
-        if task.get("threadId"):
-            cards[task["threadId"]][task["identifier"]] = True
+    source = "`taskctl issue list --archived all --full`"
+    for task in field(taskctl("issue", "list", "--archived", "all", "--full"), "tasks", source, list):
+        card = field(task, "identifier", f"{source} 的 tasks[]")
+        where = f"{source} 的 {card}"
+        for ref in field(task, "conversationRefs", where, list):
+            known = cards[field(ref, "threadId", f"{where} conversationRefs[]")]
+            known[card] = known.get(card, False) or bool(field(ref, "worker", f"{where} conversationRefs[]"))
+        thread = field(task, "threadId", where)
+        if thread:
+            cards[thread][card] = True
     return cards
 
 
@@ -293,11 +324,17 @@ def card_from_rounds(session):
     found = CARD.search(session.title[:200])
     if not found:
         return {}
-    run = subprocess.run([shutil.which("taskctl"), "issue", "get", found.group(1)], capture_output=True, timeout=30)
-    if run.returncode:
-        return {}
-    rounds = json.loads(run.stdout.decode("utf-8"))["task"].get("rounds") or []
-    return {found.group(1): True} if any(r.get("sessionId") == session.sid for r in rounds) else {}
+    card = found.group(1)
+    try:
+        answer = taskctl("issue", "get", card, "--full")
+    except BoardDown as error:
+        if "TASK_NOT_FOUND" in str(error):  # 首句里像卡号的词，比如 UTF-8
+            return {}
+        raise
+    source = f"`taskctl issue get {card} --full`"
+    rounds = field(field(answer, "task", source), "rounds", f"{source} 的 task", list)
+    ids = [field(r, "sessionId", f"{source} 的 task.rounds[]") for r in rounds]
+    return {card: True} if session.sid in ids else {}
 
 
 def one_line(text, limit):
@@ -363,17 +400,18 @@ def find(args):
             else:
                 (helpers if s.title.startswith(HELPER) else shown).append(s)
         shown += helpers[:args.limit - len(shown)]
+        links = {}
         try:
             cards = board.result()
-        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
-            cards = None
-        if cards is None:
-            notes.append("看板没连上，结果里没有卡号")
+            for s in shown:
+                links[s.sid] = cards.get(s.sid) or card_from_rounds(s)
+        except BoardDown as error:
+            notes.append(f"看板没连上，结果里的卡号不全：{error}")
         print(f"搜「{'」「'.join(terms)}」：{total} 场，列出 {len(shown)} 场")
         for note in notes:
             print(f"注意：{note}")
         for number, s in enumerate(shown, 1):
-            linked = {} if cards is None else cards.get(s.sid) or card_from_rounds(s)
+            linked = links.get(s.sid, {})
             worker = [c for c, w in linked.items() if w]
             other = [c for c, w in linked.items() if not w]
             host = f"（{s.host}）" if s.host else ""
@@ -445,7 +483,11 @@ def main():
     r.add_argument("terms", nargs="*")
     r.add_argument("--full", action="store_true")
     args = parser.parse_args()
-    return find(args) if args.command == "find" else read(args)
+    try:
+        return find(args) if args.command == "find" else read(args)
+    except BoardChanged as error:
+        print(f"错误：看板输出变了，会话对不回卡：{error}。要改 {Path(__file__).name} 里读看板的地方。", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

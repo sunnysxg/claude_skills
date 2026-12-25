@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,9 @@ def claude(text, sid, role="user", **extra):
 def codex(text, role="user"):
     return {"type": "response_item", "timestamp": "2026-12-20T02:00:00Z",
             "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}
+
+
+BOARD = {name: getattr(ss, name) for name in ("board_cards", "card_from_rounds")}
 
 
 @unittest.skipUnless(shutil.which("rg"), "需要 rg")
@@ -121,6 +125,56 @@ class SearchTest(unittest.TestCase):
         out = self.run_cli("find", "镜像")[1]
         self.assertIn("没连上 Box", out)
         self.assertIn(IDS["aster"], out)
+
+    def board(self, refs=None, thread=None, rounds=(), drop=(), get_error=""):
+        """换上真的读卡函数，只在进程边界假扮 taskctl：不带 --full 就只回精简字段。"""
+        task = {"identifier": "DEMO-2", "threadId": thread, "conversationRefs": refs or []}
+        detail = {"identifier": "DEMO-3", "rounds": [{"sessionId": sid} for sid in rounds]}
+
+        def run(argv, **_):
+            full, listing = "--full" in argv, argv[1:3] == ["issue", "list"]
+            if get_error and not listing:
+                return subprocess.CompletedProcess(argv, 4, b"", get_error.encode("utf-8"))
+            row = {k: v for k, v in (task if listing else detail).items()
+                   if k not in drop and (full or k == "identifier")}
+            body = {"tasks": [row]} if listing else {"task": row}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(body).encode("utf-8"), b"")
+        which = shutil.which
+        for patch in (mock.patch.multiple(ss, **BOARD), mock.patch.object(ss.subprocess, "run", run),
+                      mock.patch.object(ss.shutil, "which", lambda n: "taskctl" if n == "taskctl" else which(n))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def titled(self):
+        self.put(f".claude/projects/p/{IDS['direct']}.jsonl", [claude("DEMO-3: 白鹭计划", IDS["direct"])])
+
+    def test_cards_from_board(self):
+        self.titled()
+        self.board([{"threadId": IDS["claude"], "worker": True}, {"threadId": IDS["cursor"], "worker": False}],
+                   thread=IDS["codex"], rounds=[None, IDS["direct"]])
+        for who, expected in (("claude", "看板卡：DEMO-2"), ("codex", "看板卡：DEMO-2"), ("cursor", "相关的卡：DEMO-2")):
+            self.assertIn(expected, self.run_cli("find", "蓝鲸计划", "--who", who)[1], who)
+        self.assertIn("看板卡：DEMO-3", self.run_cli("find", "白鹭计划")[1])
+
+    def test_missing_board_field_is_an_error(self):
+        self.titled()
+        for key in ("conversationRefs", "threadId", "identifier", "rounds"):
+            err = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+            with self.subTest(key), contextlib.redirect_stderr(err):
+                self.board(drop=(key,))
+                code, out = self.run_cli("find", "白鹭计划")
+                self.assertEqual((code, out), (2, ""))
+                err.flush()
+                self.assertIn(f"缺 {key}", err.buffer.getvalue().decode("utf-8"))
+
+    def test_unknown_card_is_not_board_failure(self):
+        self.titled()
+        self.board(get_error='{"error":{"code":"TASK_NOT_FOUND"}}')
+        self.assertNotIn("看板没连上", self.run_cli("find", "白鹭计划")[1])
+        self.board(get_error="connect refused")
+        code, out = self.run_cli("find", "白鹭计划")
+        self.assertEqual(code, 0)
+        self.assertIn("看板没连上，结果里的卡号不全：connect refused", out)
 
     def test_read(self):
         code, out = self.run_cli("read", IDS["codex"][:8], "alpha")

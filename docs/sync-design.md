@@ -348,7 +348,7 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 | Linux 冲突与修复 | 保留真实目录；错误 symlink 仅显式 repair | 已实现并在 Linux host 隔离验收 |
 | Windows `mmd-explain` | doctor 探测浏览器/字体；真实 renderer 生成中文与 emoji 正常的 PNG | 已在当前 Windows host 用 bundled pnpm/Node 实机验收；第二台待执行 |
 | Linux `mmd-explain` | doctor 通过；真实 conda renderer 生成中文与 emoji 正常的 PNG | 已在 Linux host `/tmp` 验收 |
-| `session-search` 四家原始记录 | 工具输出、注入规则、子代理不计入；镜像与补取去重；模型机或看板连不上时明说 | 2026-12-24 Windows 夹具与 SeraCC 真实记录通过（含模型机上无镜像的对话）；Linux 待实机验证 |
+| `session-search` 四家原始记录 | 工具输出、注入规则、子代理不计入；镜像与补取去重；模型机或看板连不上时明说；看板输出缺字段时报错退出 | 2026-12-24 Windows 夹具与 SeraCC 真实记录通过（含模型机上无镜像的对话）；Linux 待实机验证 |
 | Remote Control | 每个控制端与每个 host 单独配对；同账号不视为已配对 | 人工验收 |
 | SSH host | key + 最小权限账户 + VPN/mesh；无公开 app-server listener | 人工验收 |
 | Windows Computer Use | 在执行 host 前台运行，保持解锁；allowlist 不跨机 | 人工验收 |

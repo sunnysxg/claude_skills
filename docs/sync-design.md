@@ -74,7 +74,7 @@ todo_hub 的派发和投递指令更新，技能正文提供[建卡入口](../ta
 完整判据见 todo_hub `docs/agent/saga.md`「家族」，[回执参考](../taskboard/references/fork-cli.md#子卡停住)
 说明怎么提交。交付时统一
 [交汇报](../taskboard/SKILL.md#交汇报)，填法只在 `taskctl help dispatch report`，技能不抄。跨项目的汇报、评论和解释遵循
-[全局合伙人宪章](../global/ETHOS.md#5-结论先行--让做好的事从我视线里消失)。
+[全局合伙人宪章](../global/ETHOS.md#5-三类事才找我--结论先行)。
 
 ## 3. Windows 使用方法
 
@@ -353,7 +353,7 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 | SSH host | key + 最小权限账户 + VPN/mesh；无公开 app-server listener | 人工验收 |
 | Windows Computer Use | 在执行 host 前台运行，保持解锁；allowlist 不跨机 | 人工验收 |
 | Git 敏感边界 | auth、私钥、`config.toml`、allowlist、Clash 运行期文件不入库 | 已设计，需 CI 检查 |
-| `ETHOS.md` 确定性编译与分片字节门禁 | `compile_ethos.py` 从主库母本编译 `global/ETHOS.md`、保留 `[[编号]]` 索引、验证按 `## ` 分片后每片 `< 24,000` UTF-8 字节与总体积门禁及 `--check` | 2026-12-18 实测最新定稿总体积 `23,849 / 48,000` CRLF 字节，自动切分为 2 片（`16,199B` + `7,816B`，每片远低于 `24,000B` 上限）；单测与主库 `--check` 全绿 |
+| `ETHOS.md` 确定性编译与分片字节门禁 | `compile_ethos.py` 从主库母本编译 `global/ETHOS.md`、保留 `[[编号]]` 索引、验证按 `## ` 分片后每片 `< 24,000` UTF-8 字节与总体积门禁及 `--check` | 2026-12-24 实测最新定稿总体积 `23,797 / 48,000` CRLF 字节，自动切分为 2 片（`16,147B` + `7,816B`，每片远低于 `24,000B` 上限）；单测与主库 `--check` 全绿 |
 | ETHOS → Claude adapter | 相对 `@ETHOS.md` 导入只加载一份正文 | 已实现；上线后复验 |
 | ETHOS → Cursor user file rule | 生成专用 alwaysApply `claude-skills-ethos.mdc`，并安全清理旧受管 `claude-skills-common.mdc`（未受管同名文件不动） | Windows PS 5.1/7 隔离回归通过；上线后复验 |
 | ETHOS → Codex managed block | 更新 `global-ethos` 公共区块（旧 `global-common` 单段合法区块原地升级）且保留机器私有区块 | Windows PS 5.1/7 隔离回归通过；上线后复验 |

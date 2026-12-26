@@ -485,7 +485,7 @@ brain 目录修改时间选最近会话」「用执行归档的时间补缺」�
 
 状态：现行
 
-在「`taskboard/references/cli.md` 是上游命令参考的原文镜像，里面有的命令照着跑会报错（如 `attachment upload --task`），对读命令默认回哪些字段也只字未提」的场景下，面对「说明要逐句可照做，又要留住对照上游的基线」的顾虑，选「删掉 cli.md，命令只查 `taskctl help`，基线用 todo_hub Git 历史里的同一份」，否「照现在的输出改 cli.md」「留着不动，只在 fork-cli.md 声明以 help 为准」，以达「agent 只读得到一份命令说明，看板改输出时本仓不用跟」，接受「对照上游要去 todo_hub 取：`git show 1e769bd9:skills/manage-taskboard/references/cli.md`」。
+在「`taskboard/references/cli.md` 是上游命令参考的原文镜像，里面有的命令照着跑会报错（如 `attachment upload --task`），对读命令默认回哪些字段也只字未提」的场景下，面对「说明要逐句可照做，又要留住对照上游的基线」的顾虑，选「删掉 cli.md，命令只查 `taskctl help`，基线用 todo_hub Git 历史里的同一份」，否「照现在的输出改 cli.md」「留着不动，只在 fork-cli.md 声明以 help 为准」，以达「agent 只读得到一份命令说明，看板改输出时本仓不用跟」，接受「对照上游要去 todo_hub 取：`git show b9f0e3c6:skills/manage-taskboard/references/cli.md`」。
 
 否决理由：
 - 改 cli.md：等于在本仓再抄一份 help，看板下次改命令又会落后。

@@ -237,5 +237,5 @@ todo_hub 的状态语义模块，本文不抄。**判据一栏是归位的唯一
 ## 来源与漂移
 
 改写自 dashi fork 内 `skills/manage-taskboard`（上游 baseline-20260814），上游更新时对照合并。
-上游命令参考的原文在 todo_hub 的 Git 历史里（提交 `1e769bd9`），本 skill 不留副本；命令与分区判据由 `taskctl help` 出正文，
+上游命令参考的原文在 todo_hub 的 Git 历史里（提交 `b9f0e3c6`），本 skill 不留副本；命令与分区判据由 `taskctl help` 出正文，
 看板改命令或语义时改的是 todo_hub，本 skill 不跟着开对齐卡。

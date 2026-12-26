@@ -7,10 +7,11 @@ description: SeraCC 与无影待办看板：查历史卡、判断建卡落点、
 
 待办的事实源是卡片所属的看板。默认 `taskctl` 连本机（todo_hub 仓 `dashi-taskboard/` 里的 dashi fork）。
 在 SeraCC 或无影新建卡、查历史卡前，先读[跨看板路由](references/cross-board.md)。按派发须知操作已有卡时，使用须知指定的看板。
-消费 `taskctl` 的 JSON 输出（读评论默认是纯文本读物，要结构带 `--json`）。卡片编号以看板或 prompt 给出的为准，不猜、不派生、不改写前缀——编号错了会把工作记到别人的卡上。
+`taskctl` 输出 JSON，默认只回用得上的字段，直接读，不接管道裁剪；读卡、搜卡、列卡要全部内容加 `--full`。
+改卡、发评论只回一行回执，带新的 `version`。读评论默认是纯文本读物，要结构带 `--json`。卡片编号以看板或 prompt 给出的为准，不猜、不派生、不改写前缀——编号错了会把工作记到别人的卡上。
 
 **判成功要看 `error` 字段或退出码，不能只看输出能否解析**：用法错误、版本冲突返回的同样是合法
-JSON，`JSON.parse` 成功不代表写进去了。管道里包一层解析脚本时尤其容易把失败读成成功。
+JSON，`JSON.parse` 成功不代表写进去了。
 
 ## 先认这一轮：读哪份
 
@@ -47,9 +48,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:/Users/sarah/Projects/todo
 ```
 
 - 命令、参数与取值现查 `taskctl help` / `taskctl help <资源> [动作]`（从 taskctl 解析表生成，
-  含本 fork 独有语义）；[references/cli.md](references/cli.md) 是上游原文，**两份冲突以 help 为准**，
-  help 打印不了的几句见 [references/fork-cli.md](references/fork-cli.md)
-- 交付纪律以本 skill 为准，cli.md 只管语法
+  含本 fork 独有语义）；help 打印不了的几句见 [references/fork-cli.md](references/fork-cli.md)
+- 交付纪律以本 skill 为准，help 只管语法
 
 ## 会话归属与写入方标识
 
@@ -237,5 +237,5 @@ todo_hub 的状态语义模块，本文不抄。**判据一栏是归位的唯一
 ## 来源与漂移
 
 改写自 dashi fork 内 `skills/manage-taskboard`（上游 baseline-20260814），上游更新时对照合并。
-`references/cli.md` 保持上游原文以便 diff；fork 自己的命令与分区判据由 `taskctl help` 出正文，
+上游命令参考的原文在 todo_hub 的 Git 历史里（提交 `1e769bd9`），本 skill 不留副本；命令与分区判据由 `taskctl help` 出正文，
 看板改命令或语义时改的是 todo_hub，本 skill 不跟着开对齐卡。

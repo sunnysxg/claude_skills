@@ -87,7 +87,7 @@ blocked 卡的自动解锁全归派发器，skill 只留 backlog 半句〉取代
 
 ## 2026-09-01 fork 与上游的行为分歧写进 fork-cli.md，cli.md 保持上游原文一字不改
 
-状态：已被〈2026-09-23 taskboard skill 的命令参考与分区判据改由 taskctl help 出正文〉取代
+状态：已被〈2026-12-25 taskboard skill 不再带上游的 cli.md〉取代
 
 在「taskboard skill 的 `references/cli.md` 是 dashi 上游原文的镜像、保持不动只为对照上游 diff，而本 fork 已经改掉了它描述的部分行为（TODOHUB-114 让 `issue relation add/remove` 不再改写卡的 `threadId`），cli.md 那句 `Its singular threadId is the ... most recently created or changed the issue` 按字面读会让 agent 不敢给别人正在开发的卡挂关系」的场景下，面对「要么改 cli.md 让读者一次读对但污染上游 diff 基线，要么另写一处让基线干净但读者读不到」的顾虑，选「行为分歧与 fork 独有命令一律写 `references/fork-cli.md`，并在 SKILL.md 的路由段明写『两份冲突时以 fork-cli.md 为准』、在会触发犹豫的纪律条目（纪律 4 挂关系、纪律 6 家族复查）各补一句指针」，否「直接改 cli.md 对应行（TODOHUB-161 卡面原话）」「在 cli.md 里插带标记的 fork 注记」「只写 fork-cli.md 不动 SKILL.md」，以达「cli.md 仍能一条 diff 看清上游改了什么，同时 agent 沿 SKILL.md 的既有路由必然读到正确行为」，接受「读者要读两份文件才拿到完整语义；上游哪天自己也改了这个行为，fork-cli.md 里的对照段要手工回收」。
 
@@ -480,3 +480,15 @@ brain 目录修改时间选最近会话」「用执行归档的时间补缺」�
 只处理公众号正文页（`article`）；`data-formula` 是微信编辑器的写法，普通网页和小红书不走这一步。
 
 出处：CLAUDESKILLS-117；丢公式的文章在 OBSIDIANPLAY-302。
+
+## 2026-12-25 taskboard skill 不再带上游的 cli.md
+
+状态：现行
+
+在「`taskboard/references/cli.md` 是上游命令参考的原文镜像，里面有的命令照着跑会报错（如 `attachment upload --task`），对读命令默认回哪些字段也只字未提」的场景下，面对「说明要逐句可照做，又要留住对照上游的基线」的顾虑，选「删掉 cli.md，命令只查 `taskctl help`，基线用 todo_hub Git 历史里的同一份」，否「照现在的输出改 cli.md」「留着不动，只在 fork-cli.md 声明以 help 为准」，以达「agent 只读得到一份命令说明，看板改输出时本仓不用跟」，接受「对照上游要去 todo_hub 取：`git show 1e769bd9:skills/manage-taskboard/references/cli.md`」。
+
+否决理由：
+- 改 cli.md：等于在本仓再抄一份 help，看板下次改命令又会落后。
+- 留着不动：〈2026-09-23 taskboard skill 的命令参考与分区判据改由 taskctl help 出正文〉留它的唯一理由是对照上游，而 todo_hub 并入了上游完整历史，其中有逐字节相同的一份（blob `128b8ca`）。
+
+出处：CLAUDESKILLS-119。上述 2026-09-23 一节除「不删 cli.md」外仍然有效。

@@ -99,13 +99,7 @@ class WechatTailTests(unittest.TestCase):
                 self.assertEqual(a.trim_wechat(note + "\n\n后记"), note + "\n\n后记")
 
 
-class WechatFormulaTests(unittest.TestCase):
-    """data-formula nodes: SVG in the page, LaTeX in the attribute (CLAUDESKILLS-117)."""
-    nested = ('<span style="cursor:pointer;" data-formula="{0}"><span data-formula="{0}">'
-              '<svg><g><path d="M1"/></g></svg></span></span>')
-    motion = ("\\begin{aligned}\n\\dot{\\mathbf p}(t)&amp;=\\mathbf v(t),\\\\\n"
-              "m\\dot{\\mathbf v}(t)&amp;=m\\mathbf g.\n\\end{aligned}\n")
-
+class WechatConversion(unittest.TestCase):
     @staticmethod
     def fake_defuddle(html_path, as_json=False):
         """Drop SVG and tags the way defuddle does, and escape backslashes like its Markdown step."""
@@ -119,6 +113,14 @@ class WechatFormulaTests(unittest.TestCase):
         with patch.object(a, "classify", return_value=("article", "")), \
                 patch.object(a, "defuddle", side_effect=convert or self.fake_defuddle):
             return a.process({"html": page, "http": 200}, "https://mp.weixin.qq.com/s/x")["body"]
+
+
+class WechatFormulaTests(WechatConversion):
+    """data-formula nodes: SVG in the page, LaTeX in the attribute (CLAUDESKILLS-117)."""
+    nested = ('<span style="cursor:pointer;" data-formula="{0}"><span data-formula="{0}">'
+              '<svg><g><path d="M1"/></g></svg></span></span>')
+    motion = ("\\begin{aligned}\n\\dot{\\mathbf p}(t)&amp;=\\mathbf v(t),\\\\\n"
+              "m\\dot{\\mathbf v}(t)&amp;=m\\mathbf g.\n\\end{aligned}\n")
 
     def test_nested_inline_and_block_formula_appear_once(self):
         body = self.convert("<p>设羽毛球的三维位置为&nbsp;" + self.nested.format("\\mathbf p(t)") + "，速度为"
@@ -145,6 +147,60 @@ class WechatFormulaTests(unittest.TestCase):
         page = '<p>价格 $5 | a_b</p><script>x = "data-formula=\\x22m\\x22"</script>'
         self.assertEqual(a.hide_formulas(page), (page, {}))
         self.assertEqual(a.restore_formulas("a\r\n$5\\_", {}), "a\r\n$5\\_")
+
+
+class WechatCodeTableTests(WechatConversion):
+    @staticmethod
+    def table(*cells, caption="↔ 左右滑动查看完整代码"):
+        row = "".join(f'<td style="font-family: Consolas, monospace">{cell}</td>' for cell in cells)
+        return f'<p><span>{caption}</span></p>\n<section><table><tr>{row}</tr></table></section>'
+
+    def test_two_columns_keep_indentation_entities_and_consecutive_blank_lines(self):
+        content = self.table("82<br>83<br>84<br>85",
+                             "def f(x):<br><br/><br  /><span>&nbsp; &nbsp; return x_1 &lt; 2 &amp; x | 1</span>")
+        body = self.convert('<p>设<img data-formula="x_1"> 为输入。</p>' + content)
+        self.assertIn("设$x_1$ 为输入。", body)
+        self.assertIn("82–85\n\n```python\ndef f(x):\n\n\n    return x_1 < 2 & x | 1\n```", body)
+
+    def test_inline_number_padding_is_separate_from_source_indent(self):
+        caption = "main.py 第 99–101 行 · 左右滑动查看完整代码"
+        body = self.convert(self.table("&nbsp;99 &nbsp; &nbsp; &nbsp;if ok:<br>100 &nbsp;<br>"
+                                       "101 &nbsp; &nbsp; &nbsp; &nbsp; &nbsp;run()", caption=caption))
+        self.assertIn(caption + "\n\n```python\n    if ok:\n\n        run()\n```", body)
+
+    def test_number_spans_keep_leading_zeroes_gaps_and_unnumbered_lines(self):
+        t = self.table("<span><span>029</span></span><section>&nbsp;def f():<br>"
+                       "<span>030</span>&nbsp; &nbsp; &nbsp;x = 1<br><br>"
+                       "<span>034</span>&nbsp; &nbsp; &nbsp;return x</section>")
+        body = self.convert(t + self.table("41&nbsp;a<br>42&nbsp; &nbsp; b"))
+        self.assertIn("029–030、034\n\n```python\ndef f():\n    x = 1\n\n    return x\n```", body)
+        self.assertIn("41–42\n\n```\na\n   b\n```", body)
+
+    def test_data_tables_and_formula_cells_are_not_code(self):
+        for page in (self.table("10<br>20", "100<br>200", caption="收益"),
+                     self.table("价格<br>数量", "100<br>200"),
+                     self.table("1<br>2", '<img data-formula="x"><br>y'),
+                     self.table("1 a<br>2 b").replace("monospace", "serif").replace("Consolas", "Arial"),
+                     self.table("1 a<br>2 b").replace("</tr>", "</tr><tr><td>3 c</td></tr>")):
+            with self.subTest(page=page):
+                self.assertEqual(a.hide_code_tables(page), (page, {}))
+
+    def test_unsafe_fence_and_missing_or_duplicated_placeholder(self):
+        table = self.table("1&nbsp;print('```')<br>2&nbsp;done()")
+        self.assertIn("````\nprint('```')\ndone()\n````", self.convert(table))
+        for convert in (lambda p: "正文" * 200, lambda p: self.fake_defuddle(p) * 2):
+            with self.assertRaises(a.Fail) as caught:
+                self.convert(table, convert)
+            self.assertEqual(caught.exception.payload["status"], "convert_failed")
+
+    def test_misaligned_gutter_or_reordered_blocks_stop_conversion(self):
+        with self.assertRaises(a.Fail) as mismatch:
+            self.convert(self.table("1<br>2<br>3", "x = 1<br>y = 2"))
+        self.assertEqual(mismatch.exception.payload["status"], "convert_failed")
+        tables = self.table("1 a<br>2 b") + self.table("3 c<br>4 d")
+        with self.assertRaises(a.Fail) as reordered:
+            self.convert(tables, lambda p: "\n".join(reversed(self.fake_defuddle(p).splitlines())))
+        self.assertEqual(reordered.exception.payload["status"], "convert_failed")
 
 
 class IngestTests(unittest.TestCase):

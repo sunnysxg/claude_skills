@@ -2,7 +2,7 @@
 """article-ingest: archive one article into the Obsidian vault through the create-only gate.
 
 Pipeline (see ../SKILL.md): lookup vault by URL -> fetch HTML with curl + Chrome UA -> classify
-(article / short / verify / deleted) -> defuddle to Markdown (data-formula kept as LaTeX) ->
+(article / short / verify / deleted) -> defuddle to Markdown (preserve formulas and code tables) ->
 trim page residue -> drafts with the vault frontmatter -> `write` creates _raw + REF (never overwrites).
 Xiaohongshu: ordered images -> local OCR -> batched source comparison/Markdown repair -> drafts.
 
@@ -714,22 +714,39 @@ def defuddle(html_path: Path, as_json: bool = False) -> str:
 VOID_TAGS = {"img", "embed", "input", "source"}
 
 
-class FormulaFinder(HTMLParser):
-    """Outermost data-formula elements as (start, end, latex, display); offsets into the page."""
-
+class PageParser(HTMLParser):
     def __init__(self, page: str):
         super().__init__()
-        self.page, self.found, self.open = page, [], None
+        self.page, self.found = page, []
         self.line_starts = [0] + [m.end() for m in re.finditer("\n", page)]
         self.feed(page)
         self.close()
-        if self.open:
-            raise Fail(1, {"ok": False, "status": "convert_failed",
-                           "detail": f"unclosed formula element: {self.open['latex'][:80]}"})
 
     def position(self) -> int:
         line, column = self.getpos()
         return self.line_starts[line - 1] + column
+
+    def hide(self, kind: str) -> tuple[str, dict]:
+        """Replace source spans without reserializing the rest of the page."""
+        prefix = kind + uuid.uuid4().hex[:8]
+        out, pos, saved = [], 0, {}
+        for n, (start, end, content, display) in enumerate(self.found):
+            token = f"{prefix}N{n}E"
+            saved[token] = (content, display)
+            out += [self.page[pos:start], f"<p>{token}</p>" if display else token]
+            pos = end
+        return "".join(out) + self.page[pos:], saved
+
+
+class FormulaFinder(PageParser):
+    """Outermost data-formula elements as (start, end, latex, display); offsets into the page."""
+
+    def __init__(self, page: str):
+        self.open = None
+        super().__init__(page)
+        if self.open:
+            raise Fail(1, {"ok": False, "status": "convert_failed",
+                           "detail": f"unclosed formula element: {self.open['latex'][:80]}"})
 
     def handle_starttag(self, tag, attrs):
         if self.open:
@@ -764,14 +781,7 @@ def hide_formulas(page: str) -> tuple[str, dict]:
     """Swap each formula for a plain word: defuddle drops the SVG and would escape bare LaTeX."""
     if "data-formula" not in page:
         return page, {}
-    prefix = "FORMULA" + uuid.uuid4().hex[:8]
-    out, pos, formulas = [], 0, {}
-    for n, (start, end, latex, display) in enumerate(FormulaFinder(page).found):
-        token = f"{prefix}N{n}E"
-        formulas[token] = (latex, display)
-        out += [page[pos:start], f"<p>{token}</p>" if display else token]
-        pos = end
-    return "".join(out) + page[pos:], formulas
+    return FormulaFinder(page).hide("FORMULA")
 
 
 def restore_formulas(md: str, formulas: dict) -> str:
@@ -798,6 +808,114 @@ def restore_formulas(md: str, formulas: dict) -> str:
             return ("$$" + latex + "$$" if display else "$" + latex + "$") + gap
         return token_re.sub(one, text)
     return "\n".join(line(x) for x in md.replace("\r\n", "\n").split("\n"))
+
+
+def numbered_code(cells: list[str], caption: str) -> str | None:
+    """Remove the number gutter only. Never strip or dedent the excerpt itself."""
+    lines = cells[-1].split("\n")
+    if len(lines) < 2:
+        return None
+    if len(cells) == 2:
+        numbers = [s.strip() for s in cells[0].split("\n")]
+        if not all(n.isdecimal() for n in numbers):
+            return None
+        if len(numbers) != len(lines):
+            raise Fail(1, {"ok": False, "status": "convert_failed", "detail": "code and line number counts differ"})
+    else:
+        numbers = []
+        for i, line in enumerate(lines):
+            if not line.strip():  # an unnumbered blank between excerpts
+                continue
+            # Inline numbers use space + NBSP, separate number spans use one NBSP.
+            m = re.fullmatch(r"[ \xa0]*(\d+)(?: \xa0|[ \xa0]|$)(.*)", line)
+            if not m:
+                return None
+            numbers.append(m[1])
+            lines[i] = m[2]
+    if not numbers:
+        return None
+    ranges = []
+    for n in numbers:
+        if ranges and int(n) == int(ranges[-1][1]) + 1:
+            ranges[-1] = (ranges[-1][0], n)
+        else:
+            ranges.append((n, n))
+    label = "、".join(start if start == end else f"{start}–{end}" for start, end in ranges)
+    prefix = "" if f"第 {label} 行" in caption else f"原文行号 {label}\n\n"
+    code = "\n".join(lines).replace("\xa0", " ")
+    language = "python" if ".py " in caption or re.search(r"\b(?:def \w+\(|(?:np|pd|self)\.)", code) else ""
+    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", code)), default=0))
+    return f"{prefix}{fence}{language}\n{code}\n{fence}"
+
+
+class CodeTableFinder(PageParser):
+    """Only inspect a single-row, monospaced table immediately following a code caption."""
+
+    def __init__(self, page: str):
+        self.caption = ""
+        self.start = None
+        super().__init__(page)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "p" and self.start is None:
+            self.caption = ""
+        if tag == "table":
+            if self.start is None and self.caption.rstrip().endswith("查看完整代码"):
+                self.start = self.position()
+                self.cells = []
+                self.cell = None
+                self.rows = 0
+                self.mono = False
+            else:
+                self.start, self.caption = None, ""
+        if self.start is None:
+            return
+        attrs = dict(attrs)
+        if tag in ("th", "img", "pre") or "data-formula" in attrs:
+            self.start, self.caption = None, ""
+            return
+        self.mono |= "monospace" in (attrs.get("style") or "").lower()
+        if tag == "tr":
+            self.rows += 1
+        elif tag == "td":
+            self.cell = []
+            self.cells.append(self.cell)
+        elif tag == "br" and self.cell is not None:
+            self.cell.append("\n")
+
+    def handle_data(self, data):
+        if self.start is None:
+            self.caption = (self.caption + data)[-160:]
+        elif self.cell is not None and not ("\n" in data and not data.strip()):
+            self.cell.append(data)
+
+    def handle_endtag(self, tag):
+        if self.start is None:
+            return
+        if tag == "td":
+            self.cell = None
+        elif tag == "table":
+            if self.mono and self.rows == 1 and len(self.cells) in (1, 2):
+                block = numbered_code(["".join(cell) for cell in self.cells], self.caption)
+                if block:
+                    self.found.append((self.start, self.page.index(">", self.position()) + 1, block, True))
+            self.start, self.caption = None, ""
+
+
+def hide_code_tables(page: str) -> tuple[str, dict]:
+    if "完整代码" not in page:
+        return page, {}
+    return CodeTableFinder(page).hide("CODETABLE")
+
+
+def restore_code_tables(md: str, blocks: dict) -> str:
+    if not blocks:
+        return md
+    lines = md.split("\n")
+    if [s.strip() for s in lines if s.strip() in blocks] != list(blocks):
+        raise Fail(1, {"ok": False, "status": "convert_failed",
+                       "detail": "code table placeholders lost, duplicated or out of order"})
+    return "\n".join(blocks[s.strip()][0] if s.strip() in blocks else s for s in lines)
 
 
 TRAILING_UI = {"不喜欢", "阅读原文", "轻触阅读原文", "预览时标签不可点", "继续滑动看下一个", "向上滑动看下一个"}
@@ -895,15 +1013,19 @@ def process(res: dict, url: str) -> dict:
     page = res["html"]
     with tempfile.TemporaryDirectory(prefix="article_ingest_") as td:
         html_path = Path(td) / "page.html"
-        hidden, formulas = hide_formulas(page) if kind == "article" else (page, {})
-        html_path.write_text(hidden, encoding="utf-8")
         if kind == "short":
             meta = wechat_meta(page, url)
             meta["title"], body = short_markdown(page)
         elif kind == "article":
             meta = wechat_meta(page, url)
+            hidden, blocks = hide_code_tables(page)
+            hidden, formulas = hide_formulas(hidden)
+            html_path.write_text(hidden, encoding="utf-8")
             body = trim_wechat(restore_formulas(defuddle(html_path), formulas))
+            # Trimming collapses runs of blank lines, so restore verbatim code last.
+            body = restore_code_tables(body, blocks)
         else:
+            html_path.write_text(page, encoding="utf-8")
             data = json.loads(defuddle(html_path, as_json=True))
             body = (data.get("content") or "").strip()
             pub = data.get("published") or ""

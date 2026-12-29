@@ -810,6 +810,102 @@ def restore_formulas(md: str, formulas: dict) -> str:
     return "\n".join(line(x) for x in md.replace("\r\n", "\n").split("\n"))
 
 
+class LayoutSpan:
+    def __init__(self, start: int, style: str):
+        self.start = start
+        self.css = {}
+        for rule in style.lower().split(";"):
+            key, _, value = rule.partition(":")
+            self.css[key.strip()] = value.strip()
+        # Inline spans flatten to text. Keep direct block children as rows.
+        # None marks content we cannot reproduce safely (images, links, etc.).
+        self.parts: list[str | LayoutSpan | None] = []
+
+    def text(self) -> str | None:
+        if all(isinstance(p, str) for p in self.parts):
+            return "".join(self.parts)
+        return None
+
+    def fraction(self) -> str | None:
+        if self.css.get("display") != "inline-block" or self.css.get("vertical-align") != "middle":
+            return None
+        rows = [p for p in self.parts if not isinstance(p, str) or p.strip()]
+        if len(rows) != 2 or not all(isinstance(p, LayoutSpan) for p in rows):
+            return None
+        top, bottom = rows
+        bar = top.css.get("border-bottom", "")
+        if (not bar or "border-bottom" in bottom.css or
+                re.search(r"\b(?:none|hidden|transparent)\b|(?:^|\s)0(?:px)?(?:\s|$)", bar)):
+            return None
+        numerator, denominator = (" ".join((row.text() or "").split()) for row in rows)
+        if numerator and denominator:
+            return f"({numerator}) ÷ ({denominator})"
+        return None
+
+
+class FractionFinder(PageParser):
+    """WeChat layout fractions. Leave the label, number and neighbouring lines to defuddle."""
+
+    def __init__(self, page: str):
+        self.tables = 0
+        self.pending = None
+        self.spans = None
+        super().__init__(page)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self.tables += 1
+            self.pending = [] if self.tables == 1 else None
+            self.cells = 0
+            self.spans = None
+        elif self.pending is not None and tag in ("td", "th"):
+            self.cells += 1
+            self.spans = [] if tag == "td" and self.cells == 1 else None
+        elif self.spans is not None and tag == "span":
+            self.spans.append(LayoutSpan(self.position(), dict(attrs).get("style") or ""))
+        elif self.spans:
+            self.spans[-1].parts.append(f"<{tag}>" if tag in ("sub", "sup") else None)
+
+    def handle_data(self, data):
+        if self.spans:
+            self.spans[-1].parts.append(html.escape(data, quote=False))
+
+    def handle_endtag(self, tag):
+        if tag == "table" and self.tables:
+            self.tables -= 1
+            if self.pending and self.cells == 1:
+                self.found.extend(self.pending)
+            self.pending = None
+            self.spans = None
+        elif tag in ("td", "th"):
+            self.spans = None
+        elif self.spans and tag in ("sub", "sup"):
+            self.spans[-1].parts.append(f"</{tag}>")
+        elif self.spans and tag == "span":
+            span = self.spans.pop()
+            fraction = span.fraction()
+            if fraction:
+                self.pending.append((span.start, self.page.index(">", self.position()) + 1, fraction, False))
+            if self.spans:
+                self.spans[-1].parts.append(span if span.css.get("display") == "block" else span.text())
+
+
+def hide_fractions(page: str) -> tuple[str, dict]:
+    if not re.search(r"border-bottom\s*:", page, re.I):
+        return page, {}
+    return FractionFinder(page).hide("FRACTION")
+
+
+def restore_fractions(md: str, fractions: dict) -> str:
+    if not fractions:
+        return md
+    tokens = re.compile("|".join(fractions))
+    if tokens.findall(md) != list(fractions):
+        raise Fail(1, {"ok": False, "status": "convert_failed",
+                       "detail": "fraction placeholders lost, duplicated or out of order"})
+    return tokens.sub(lambda m: fractions[m.group()][0], md)
+
+
 def numbered_code(cells: list[str], caption: str) -> str | None:
     """Remove the number gutter only. Never strip or dedent the excerpt itself."""
     lines = cells[-1].split("\n")
@@ -1020,8 +1116,10 @@ def process(res: dict, url: str) -> dict:
             meta = wechat_meta(page, url)
             hidden, blocks = hide_code_tables(page)
             hidden, formulas = hide_formulas(hidden)
+            hidden, fractions = hide_fractions(hidden)
             html_path.write_text(hidden, encoding="utf-8")
-            body = trim_wechat(restore_formulas(defuddle(html_path), formulas))
+            md = restore_fractions(defuddle(html_path), fractions)
+            body = trim_wechat(restore_formulas(md, formulas))
             # Trimming collapses runs of blank lines, so restore verbatim code last.
             body = restore_code_tables(body, blocks)
         else:

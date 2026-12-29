@@ -149,6 +149,61 @@ class WechatFormulaTests(WechatConversion):
         self.assertEqual(a.restore_formulas("a\r\n$5\\_", {}), "a\r\n$5\\_")
 
 
+class WechatFractionTests(WechatConversion):
+    fraction = ('<span style="display:inline-block; vertical-align: middle;">\n'
+                '<span style="padding:2px; border-bottom:1px solid; display:block">{}</span>\n'
+                '<span style="display: block">{}</span></span>')
+
+    @staticmethod
+    def table(content):
+        return f"<table><tbody><tr><td>{content}</td></tr></tbody></table>"
+
+    def test_absolute_values_and_label_stay_together(self):
+        fraction = self.fraction.format("<span>M − r</span>", "|M| + |r| + 0.1")
+        body = self.convert(self.table(f"<section>日后悔度 = {fraction} （1）</section>"))
+        self.assertIn("日后悔度 = (M − r) ÷ (|M| + |r| + 0.1) （1）", body)
+
+    def test_only_fraction_spans_change_among_wrappers_numbers_and_line_breaks(self):
+        sub = '<sub style="color:red"><span>q−4</span></sub>'
+        first = self.fraction.format(f"R<sub>q</sub>&nbsp;− R{sub}", f"Y{sub}")
+        second = self.fraction.format("销售额", "营业收入")
+        label = '<span style="display:inline-block;vertical-align:middle">（2）</span>'
+        page = self.table(f'<span style="display:inline-block">变化 = {first}{label}</span>'
+                          f'<section><span><br /></span>占比 = {second}（3）<br>稳定性 = −Std₃ᵧ(占比)（4）</section>')
+        hidden, fractions = a.hide_fractions(page)
+        self.assertEqual(len(fractions), 2)
+        expected = page.replace(first, "(R<sub>q</sub> − R<sub>q−4</sub>) ÷ (Y<sub>q−4</sub>)")
+        self.assertEqual(a.restore_fractions(hidden, fractions), expected.replace(second, "(销售额) ÷ (营业收入)"))
+
+    def test_data_formula_takes_precedence_and_can_also_be_an_operand(self):
+        fraction = self.fraction.format('<img data-formula="x_1">', '量<sup>2</sup>')
+        body = self.convert(self.table(f'<span data-formula="y">{fraction}</span> 和 {fraction}'))
+        self.assertIn("$y$ 和 ($x_1$) ÷ (量<sup>2</sup>)", body)
+
+    def test_borders_and_lookalikes_are_not_fractions(self):
+        f = self.fraction.format("甲", "乙")
+        for page in (f, '<table><tr><th>指标</th><td style="border-bottom:1px solid">价格</td></tr></table>',
+                     self.table(f).replace("</td>", "</td><td>价格</td>"),
+                     self.table(f.replace("middle", "top")), self.table(f.replace("1px solid", "none")),
+                     self.table(f.replace("1px solid", "0px solid")), self.table(f.replace("甲", "<img>")),
+                     self.table(f.replace("display: block", "display: block; border-bottom:1px solid")),
+                     self.table(f.replace("乙", "")), self.table(f.replace("乙", '乙</span><span style="display:block">丙')),
+                     self.table(f.replace("display:block", "display:inline")), self.table(self.table(f))):
+            with self.subTest(page=page):
+                self.assertEqual(a.hide_fractions(page), (page, {}))
+
+    def test_missing_duplicated_or_swapped_fractions_stop_conversion(self):
+        page = self.table(self.fraction.format("甲", "乙") + " 和 " + self.fraction.format("丙", "丁"))
+        for order in ((0,), (0, 1, 1), (1, 0)):
+            def convert(path):
+                tokens = self.fake_defuddle(path).splitlines()[-1].split(" 和 ")
+                return "正文" * 200 + " 和 ".join(tokens[i] for i in order)
+
+            with self.subTest(order=order), self.assertRaises(a.Fail) as caught:
+                self.convert(page, convert)
+            self.assertEqual(caught.exception.payload["status"], "convert_failed")
+
+
 class WechatCodeTableTests(WechatConversion):
     @staticmethod
     def table(*cells, caption="↔ 左右滑动查看完整代码"):

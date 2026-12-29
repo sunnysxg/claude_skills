@@ -51,7 +51,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -423,7 +425,13 @@ def run_curl(cmd: list[str], url: str) -> dict:
 
 
 def attempt_local(url: str) -> dict:
-    return process(run_curl(curl_args(url), url), url)
+    res = run_curl(curl_args(url), url)
+    try:
+        return process(res, url)
+    except Fail as e:
+        if e.payload.get("status") == "convert_failed" and MATHJAX_ROOT.search(res["html"]):
+            e.payload["mathjax"] = True
+        raise
 
 
 def win_fetch_page(alias: str, url: str) -> dict:
@@ -522,6 +530,8 @@ def attempt(spec: str, url: str) -> dict:
         return {"via": spec, "kind": "network", "reason": f"ssh {alias} unreachable"}
     if kind == "posix":
         res = proxy_call(alias, {"op": "attempt", "url": url}, timeout=400)
+        if res.get("status") == "convert_failed" and res.get("mathjax"):
+            raise Fail(1, {"via": spec, **res})
         if "kind" not in res:
             res = {"kind": "network", "reason": f"{res.get('status')}: {res.get('detail', '')}"}
         return {"via": spec, **res}
@@ -737,12 +747,117 @@ class PageParser(HTMLParser):
         return "".join(out) + self.page[pos:], saved
 
 
+MATHJAX_ROOT = re.compile(r"""data-mml-node\s*=\s*["']?math\b""", re.I)
+MATH_SYMBOLS = {
+    "−": "-", "×": r"\times ", "÷": r"\div ", "⋅": r"\cdot ", "±": r"\pm ",
+    "≈": r"\approx ", "≠": r"\ne ", "≤": r"\le ", "≥": r"\ge ", "→": r"\to ",
+    "∞": r"\infty ", "∑": r"\sum ", "∏": r"\prod ", "∫": r"\int ", "∂": r"\partial ",
+    "\u2061": "",  # invisible function application; \ln already ends with a space
+    **{c: "\\" + name + " " for c, name in zip(
+        "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩ",
+        "alpha beta gamma delta varepsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma "
+        "tau upsilon varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega".split())},
+}
+
+
+def mathjax_token(node: ET.Element) -> str:
+    """Read drawn characters in order, including non-font text such as Chinese units."""
+    chars = []
+    for part in node.iter():
+        tag = part.tag.split("}")[-1]
+        if part is not node and "data-mml-node" in part.attrib:
+            raise ValueError("nested expression inside a glyph")
+        if "data-c" in part.attrib:
+            code = part.get("data-c")
+            if not re.fullmatch("[0-9a-fA-F]{1,6}", code):
+                raise ValueError("invalid data-c")
+            chars.append(chr(int(code, 16)))
+        elif tag == "text":
+            chars.append("".join(part.itertext()))
+        elif tag in ("path", "use"):
+            raise ValueError("missing data-c")
+    text = "".join(chars)
+    if not text or any(unicodedata.category(c).startswith("C") and c != "\u2061" for c in text):
+        raise ValueError("empty or invalid glyph")
+    text = re.sub(r"([%$#&_{}])", r"\\\1", text.replace("\\", "∖"))
+    if node.get("data-mml-node") == "mtext":
+        return r"\text{" + text + "}"
+    # Normalize mathematical alphabets only: general NFKC also changes ² to 2.
+    text = "".join(unicodedata.normalize("NFKC", c) if 0x1D400 <= ord(c) <= 0x1D7FF else c for c in text)
+    if text in ("lim", "ln", "log", "sin", "cos", "tan", "max", "min", "exp"):
+        return "\\" + text + " "
+    return "".join(MATH_SYMBOLS.get(c, c) for c in text)
+
+
+def mathjax_latex(node: ET.Element) -> str:
+    kind = node.get("data-mml-node")
+    if kind in ("mn", "mi", "mo", "mtext"):
+        return mathjax_token(node)
+
+    def children(parent):
+        # Extra SVG groups position operands. A rectangle draws the fraction or radical bar.
+        for child in parent:
+            tag = child.tag.split("}")[-1]
+            if child.get("data-mml-node"):
+                yield mathjax_latex(child)
+            elif tag == "g":
+                yield from children(child)
+            elif tag != "rect":
+                raise ValueError(f"unexpected drawing in {kind}")
+
+    parts = list(children(node))
+    if kind == "mrow" and parts and (parts[0], parts[-1]) in (("(", ")"), ("[", "]"), (r"\{", r"\}")):
+        return r"\left" + "".join(parts[:-1]) + r"\right" + parts[-1]
+    if kind in ("math", "mrow", "TeXAtom", "mstyle") and parts:
+        return "".join(parts)
+    if kind == "mspace" and not parts:
+        return r"\,"
+    if kind == "msqrt":
+        # MathJax draws the radical as an extra trailing mo after the radicand.
+        if parts and parts[-1] == "√":
+            parts.pop()
+        radicand = "".join(parts).strip()
+        if radicand:
+            return r"\sqrt{" + radicand + "}"
+    parts = [p.strip() for p in parts]
+    if len(parts) == 2 and all(parts):
+        base, arg = parts
+        if kind == "mfrac":
+            return rf"\frac{{{base}}}{{{arg}}}"
+        if kind in ("msub", "msup", "munder", "mover"):
+            if kind in ("munder", "mover") and base not in (r"\lim", r"\sum", r"\prod", r"\max", r"\min"):
+                return "\\" + kind[1:] + "set{" + arg + "}{" + base + "}"
+            script = arg if re.fullmatch("[a-zA-Z0-9]", arg) else "{" + arg + "}"
+            return base + ("_" if kind in ("msub", "munder") else "^") + script
+    if kind == "msubsup" and len(parts) == 3 and all(parts):
+        # SVG draws the superscript before the subscript (unlike MathML).
+        return rf"{parts[0]}_{{{parts[2]}}}^{{{parts[1]}}}"
+    raise ValueError(f"unsupported or incomplete {kind} ({len(parts)} operands)")
+
+
+def mathjax_svg(svg: str) -> str:
+    try:
+        # A use element may inherit the xlink namespace from outside the fragment.
+        tree = ET.fromstring(f'<root xmlns:xlink="http://www.w3.org/1999/xlink">{svg}</root>')
+        root, = (n for n in tree.iter() if n.get("data-mml-node") == "math")
+        latex = mathjax_latex(root).strip()
+        if not latex.replace(r"\,", "").strip():
+            raise ValueError("empty math")
+        return latex
+    except (ET.ParseError, ValueError, RecursionError) as e:
+        raise Fail(1, {"ok": False, "status": "convert_failed", "detail": f"MathJax SVG: {e}"}) from e
+
+
 class FormulaFinder(PageParser):
-    """Outermost data-formula elements as (start, end, latex, display); offsets into the page."""
+    """Keep the outer LaTeX source when present, otherwise replace the entire MathJax SVG."""
 
     def __init__(self, page: str):
         self.open = None
+        self.svgs = []
+        self.wrapper = None
         super().__init__(page)
+        if any(math for _, math in self.svgs) or (self.wrapper and len(self.found) > self.wrapper["index"]):
+            raise Fail(1, {"ok": False, "status": "convert_failed", "detail": "unclosed MathJax SVG"})
         if self.open:
             raise Fail(1, {"ok": False, "status": "convert_failed",
                            "detail": f"unclosed formula element: {self.open['latex'][:80]}"})
@@ -754,6 +869,16 @@ class FormulaFinder(PageParser):
         attrs = dict(attrs)
         latex = (attrs.get("data-formula") or "").replace("\xa0", " ").strip()
         if not latex:
+            # Defuddle discards the entire MathJax container, even after its SVG is gone.
+            if self.wrapper:
+                self.wrapper["depth"] += tag == self.wrapper["tag"]
+            elif tag == "mjx-container" or (tag == "span" and "MathJax" in (attrs.get("class") or "").split()):
+                self.wrapper = {"tag": tag, "depth": 1, "start": self.position(), "index": len(self.found),
+                                "display": attrs.get("display") == "true"}
+            if tag == "svg":
+                self.svgs.append((self.position(), False))
+            if self.svgs and attrs.get("data-mml-node") == "math":
+                self.svgs[-1] = (self.svgs[-1][0], True)
             return
         display = (tag in ("section", "div", "p", "figure") or "\\begin{aligned}" in latex
                    or bool(re.search(r"display:\s*block", attrs.get("style") or "")))
@@ -766,9 +891,26 @@ class FormulaFinder(PageParser):
     def handle_startendtag(self, tag, attrs):
         # HTML ignores the slash on span/section; only SVG children really self-close.
         self.handle_starttag(tag, attrs)
+        if tag == "svg":
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
-        if self.open and tag == self.open["tag"]:
+        if not self.open and self.wrapper and tag == self.wrapper["tag"]:
+            self.wrapper["depth"] -= 1
+            if not self.wrapper["depth"]:
+                wrapper, self.wrapper = self.wrapper, None
+                if len(self.found) > wrapper["index"]:
+                    if len(self.found) != wrapper["index"] + 1:
+                        raise Fail(1, {"ok": False, "status": "convert_failed", "detail": "ambiguous MathJax container"})
+                    _, _, latex, display = self.found[-1]
+                    end = self.page.index(">", self.position()) + 1
+                    self.found[-1] = (wrapper["start"], end, latex, display or wrapper["display"])
+        elif not self.open and tag == "svg" and self.svgs:
+            start, math = self.svgs.pop()
+            if math:
+                end = self.page.index(">", self.position()) + 1
+                self.found.append((start, end, mathjax_svg(self.page[start:end]), False))
+        elif self.open and tag == self.open["tag"]:
             self.open["depth"] -= 1
             if not self.open["depth"]:
                 end = self.page.index(">", self.position()) + 1
@@ -778,7 +920,7 @@ class FormulaFinder(PageParser):
 
 def hide_formulas(page: str) -> tuple[str, dict]:
     """Swap each formula for a plain word: defuddle drops the SVG and would escape bare LaTeX."""
-    if "data-formula" not in page:
+    if not re.search(r"data-(?:formula|mml-node)", page, re.I):
         return page, {}
     return FormulaFinder(page).hide("FORMULA")
 
@@ -786,13 +928,21 @@ def hide_formulas(page: str) -> tuple[str, dict]:
 def restore_formulas(md: str, formulas: dict) -> str:
     if not formulas:
         return md
+    if "<svg" in md and MATHJAX_ROOT.search(md):
+        raise Fail(1, {"ok": False, "status": "convert_failed", "detail": "MathJax SVG left in Markdown"})
     lost = [latex for token, (latex, _) in formulas.items() if token not in md]
     if lost:
         raise Fail(1, {"ok": False, "status": "convert_failed",
                        "detail": f"{len(lost)} of {len(formulas)} formulas lost in conversion, first: {lost[0][:80]}"})
     token_re = re.compile("|".join(formulas))
+    if token_re.findall(md) != list(formulas):
+        raise Fail(1, {"ok": False, "status": "convert_failed", "detail": "formulas duplicated or out of order"})
 
     def line(text: str) -> str:
+        # A paragraph containing only a bold formula is still display math.
+        emphasized = re.fullmatch(r"(\*{1,3})(.+)\1", text.strip())
+        if emphasized and emphasized[2] in formulas:
+            text = emphasized[2]
         alone = text.strip() in formulas
 
         def one(m):
@@ -966,7 +1116,7 @@ class CodeTableFinder(PageParser):
         if self.start is None:
             return
         attrs = dict(attrs)
-        if tag in ("th", "img", "pre") or "data-formula" in attrs:
+        if tag in ("th", "img", "pre") or "data-formula" in attrs or attrs.get("data-mml-node") == "math":
             self.start, self.caption = None, ""
             return
         self.mono |= "monospace" in (attrs.get("style") or "").lower()
@@ -1115,10 +1265,12 @@ def process(res: dict, url: str) -> dict:
             meta = wechat_meta(page, url)
             hidden, blocks = hide_code_tables(page)
             hidden, formulas = hide_formulas(hidden)
+            if MATHJAX_ROOT.search(hidden) and FormulaFinder(hidden).found:
+                raise Fail(1, {"ok": False, "status": "convert_failed", "detail": "unprotected MathJax SVG"})
             hidden, fractions = hide_fractions(hidden)
             html_path.write_text(hidden, encoding="utf-8")
             md = restore_fractions(defuddle(html_path), fractions)
-            body = trim_wechat(restore_formulas(md, formulas))
+            body = restore_formulas(trim_wechat(md), formulas)
             # Trimming collapses runs of blank lines, so restore verbatim code last.
             body = restore_code_tables(body, blocks)
         else:

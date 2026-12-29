@@ -149,6 +149,117 @@ class WechatFormulaTests(WechatConversion):
         self.assertEqual(a.restore_formulas("a\r\n$5\\_", {}), "a\r\n$5\\_")
 
 
+class WechatMathJaxTests(WechatConversion):
+    @staticmethod
+    def node(kind, *children):
+        return f'<g data-mml-node="{kind}">{"".join(children)}</g>'
+
+    @classmethod
+    def glyph(cls, kind, text):
+        return cls.node(kind, *(f'<path data-c="{ord(c):X}" d="M1"/>' for c in text))
+
+    @classmethod
+    def svg(cls, *children):
+        return '<svg xmlns="http://www.w3.org/2000/svg"><g>' + cls.node("math", *children) + '</g></svg>'
+
+    def test_twenty_one_positions_including_radical_units_and_bold_lines(self):
+        n, g = self.node, self.glyph
+        one = g("mn", "1")
+        reciprocal = self.svg(n("mfrac", one, g("mi", "𝑒"), "<rect/>"), g("mo", "="), g("mn", "36.7879"), g("mi", "%"))
+        root = n("msqrt", "<g>", one, g("mo", "−"), g("mn", "0.37"), "</g>", g("mo", "√"), "<rect/>")
+        wait = self.svg(n("msub", g("mi", "𝑇"), n("TeXAtom", g("mn", "10"))), g("mo", "="),
+                        n("mfrac", one, root), g("mo", "≈"), g("mn", "1.26"),
+                        n("mtext", "<text><tspan>分</tspan></text><text>钟</text>"))
+        rows = "".join(f"<p>{self.svg(g('mn', str(i)))}</p>" for i in range(19))
+        body = self.convert(f"<p>倒数为：</p><p>{reciprocal}</p>{rows}<p>解得：</p><p>**{wait}**</p>")
+        expected = [r"\frac{1}{e}=36.7879\%", *map(str, range(19)), r"T_{10}=\frac{1}{\sqrt{1-0.37}}\approx 1.26\text{分钟}"]
+        self.assertEqual(a.re.findall(r"(?m)^\$\$\n(.+)\n\$\$$", body), expected)
+        self.assertIn("倒数为：\n\n$$", body)
+        self.assertIn("解得：\n\n$$", body)
+        self.assertNotRegex(body, r"svg|data-mml-node|data-c|FORMULA")
+
+    def test_inline_limit_fraction_power_and_log(self):
+        n, g = self.node, self.glyph
+        var = g("mi", "𝑁")
+        limit = n("munder", g("mo", "lim"), n("TeXAtom", var, g("mo", "→"), g("mi", "∞")))
+        base = n("mrow", g("mo", "("), g("mn", "1"), g("mo", "−"), n("mfrac", g("mi", "𝜆"), var), g("mo", ")"))
+        expr = self.svg(limit, n("msup", base, var), g("mo", "="), n("msup", g("mi", "𝑒"), n("TeXAtom", g("mo", "−"), g("mi", "𝜆"))))
+        log = self.svg(g("mi", "ln"), g("mo", "\u2061"), g("mn", "10"))
+        body = self.convert(f"<p>由{expr}，取{log}。</p>")
+        self.assertIn(r"由$\lim_{N\to \infty}\left(1-\frac{\lambda}{N}\right)^N=e^{-\lambda}$，取$\ln 10$。", body)
+
+    def test_mixed_sources_and_unrelated_svg(self):
+        icon = '<svg><path data-c="31"/></svg>'
+        sample = '<script>const example = \'<svg><g data-mml-node="math"></g></svg>\';</script>' + icon
+        self.assertEqual(a.hide_formulas(sample), (sample, {}))
+        expr = self.svg(self.glyph("mi", "𝑥"))
+        body = self.convert(f'<p>原式<span data-formula="y_1">{self.svg()}</span>，另有{expr}。</p>')
+        self.assertIn("原式$y_1$，另有$x$。", body)
+        code = WechatCodeTableTests.table("1<br>2", expr + "<br>y")
+        self.assertEqual(a.hide_code_tables(code), (code, {}))
+        fraction = WechatFractionTests.fraction.format(expr, "乙")
+        self.assertIn("($x$) ÷ (乙)", self.convert(WechatFractionTests.table(fraction)))
+
+    def test_mathjax_container_cannot_swallow_placeholder_or_duplicate_assistive_text(self):
+        x = self.node("mi", '<use data-c="1D465" xlink:href="#x"/>')
+        expr = self.svg(self.node("msubsup", x, self.glyph("mn", "2"), self.glyph("mi", "𝑖")))
+        for tag in ('mjx-container jax="SVG"', 'span class="extra MathJax"'):
+            page = f'设<{tag}>{expr}<mjx-assistive-mml>extra</mjx-assistive-mml></{tag.split()[0]}>。'
+            hidden, formulas = a.hide_formulas(page)
+            self.assertEqual(a.restore_formulas(hidden, formulas), r"设$x_{i}^{2}$。")
+
+    def test_incomplete_structure_and_missing_or_invalid_glyphs_fail_closed(self):
+        one = self.glyph("mn", "1")
+        for child in ("", self.node("mspace"), self.node("mfrac", one), self.node("unknown", one), self.node("mi"),
+                      self.node("mn", self.node("mfrac", one, one)),
+                      self.node("mn", '<path data-c="31"/><path/>'), self.node("mi", '<use data-c="xyz"/>'),
+                      self.node("mi", '<path data-c="110000"/>'), self.node("mi", '<path data-c="D800"/>')):
+            with self.subTest(child=child), self.assertRaises(a.Fail) as caught:
+                self.convert(self.svg(child))
+            self.assertEqual(caught.exception.payload["status"], "convert_failed")
+        with self.assertRaises(a.Fail):
+            self.convert(self.svg(one).replace("</svg>", ""))
+
+    def test_lost_repeated_swapped_or_trimmed_tokens_fail(self):
+        content = self.svg(self.glyph("mi", "a")) + "和" + self.svg(self.glyph("mi", "b"))
+        for order in ((1,), (0, 1, 1), (1, 0)):
+            def convert(path):
+                tokens = self.fake_defuddle(path).splitlines()[-1].split("和")
+                return "正文" * 200 + "和".join(tokens[i] for i in order)
+
+            with self.subTest(order=order), self.assertRaises(a.Fail) as caught:
+                self.convert(content, convert)
+            self.assertEqual(caught.exception.payload["status"], "convert_failed")
+        with self.assertRaises(a.Fail):
+            self.convert("<p>欢迎关注我们，" + content + "</p>")
+        with self.assertRaises(a.Fail):
+            self.convert(content, lambda path: self.fake_defuddle(path) + content)
+
+    def test_bypassed_protection_stops_ingest_before_draft_or_write(self):
+        page = '<div id="js_content">msg_title' + "正文" * 200 + self.svg(self.glyph("mn", "1")) + "</div>"
+        with tempfile.TemporaryDirectory() as td, patch.object(a, "lookup", return_value=[]), \
+                patch.object(a, "remote_os", return_value="windows"), patch.object(a, "cmd_write") as write, \
+                patch.object(a, "win_fetch_page", return_value={"http": 200, "html": page}), \
+                patch.object(a, "hide_formulas", side_effect=lambda html: (html, {})), \
+                patch.object(a, "defuddle", side_effect=self.fake_defuddle):
+            args = argparse.Namespace(url="https://mp.weixin.qq.com/s/test", fetch="ssh:test", gate="local", work=td)
+            with self.assertRaises(a.Fail) as caught:
+                a.cmd_ingest(args)
+            self.assertEqual(caught.exception.payload["status"], "convert_failed")
+            self.assertEqual(list(Path(td).iterdir()), [])
+            write.assert_not_called()
+
+    def test_remote_conversion_failure_is_not_a_network_retry(self):
+        url = "https://mp.weixin.qq.com/s/test"
+        page = '<div id="js_content">msg_title' + self.svg(self.node("mi", "<path/>")) + "</div>"
+        with patch.object(a, "run_curl", return_value={"http": 200, "html": page}), self.assertRaises(a.Fail) as remote:
+            a.attempt_local(url)
+        with patch.object(a, "remote_os", return_value="posix"), patch.object(a, "proxy_call", return_value=remote.exception.payload), \
+                self.assertRaises(a.Fail) as caught:
+            a.attempt("ssh:test", url)
+        self.assertEqual(caught.exception.payload["status"], "convert_failed")
+
+
 class WechatFractionTests(WechatConversion):
     fraction = ('<span style="display:inline-block; vertical-align: middle;">\n'
                 '<span style="padding:2px; border-bottom:1px solid; display:block">{}</span>\n'

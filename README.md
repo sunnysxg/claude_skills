@@ -60,6 +60,8 @@
   纳入已叠加的私有技能），最后按 `-KeepReleases`（默认 5）清理更旧快照且永不删除当前活跃版本。
   部署后直接运行 `~/.claude/skills/scripts/sync_skills.ps1 -Command Doctor` 不传参也能自动找到
   `~/.claude/skills-runtime/sync.local.json` 并完成四端自检。
+  私有技能从本机配置的 `source` 打包，工作树里被忽略的同名副本不会随提交发布。
+  [在隔离快照中核对私有技能](docs/sync-design.md#隔离核对私有技能)时，分别指定临时发布根和临时联接。
 - Windows 上也可直接对当前目录预览、同步或检查 Cursor、Codex 与 Antigravity：
 
   ```powershell

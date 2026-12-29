@@ -146,7 +146,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync_skills.ps1 -Com
 
 默认处理 Cursor、Codex 与 Antigravity；`-Client` 只能选择 manifest 当前声明的客户端。
 
-Windows 只读版本快照部署（将源码主检出与运行态解耦）：
+### 隔离核对私有技能
+
+Windows 上验证私有技能改动时，在本轮临时目录准备一份单独的 JSON 配置，只保留要测的
+`local_skills` 条目。把待验项的 `source` 指向候选目录，配套技能也要列出。相对路径按这份
+配置所在目录解析。下例以临时配置 `candidate.json` 为输入。
+
+```powershell
+$tempRoot = if ($env:CODEX_TASKBOARD_ROUND_TEMP_DIR) { $env:CODEX_TASKBOARD_ROUND_TEMP_DIR } else { $env:TEMP }
+$trial = Join-Path $tempRoot ([guid]::NewGuid().ToString("N"))
+& ./scripts/deploy_skills.ps1 -TargetHead HEAD -LocalConfigPath (Join-Path $tempRoot "candidate.json") `
+    -RuntimeRoot (Join-Path $trial "runtime") -LinkPath (Join-Path $trial "entry") -SkipSync
+```
+
+`-SkipSync` 仍会切换 `-LinkPath` 并在 `-RuntimeRoot` 下清理旧快照，所以两处都要隔离。
+从临时 `entry/<技能名>` 运行离线回归，按下节排除规则核对候选与快照的文件清单和逐文件摘要。
+正式发布另读本机配置中的私有源，合并公开提交不会带走被 Git 忽略的候选。发布后按相同方法
+核对私有源和实际运行入口，单看公开提交号无法判断私有代码是否生效。
+
+### Windows 只读版本快照部署
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy_skills.ps1 -DryRun

@@ -76,8 +76,8 @@ Cursor、Codex 和 Antigravity 按 manifest 在 Windows / Linux 上引用同一�
 todo_hub 的派发和投递指令更新，技能正文提供[建卡入口](../taskboard/SKILL.md#建卡)和
 [旧卡补挂与交接指引](../taskboard/references/fork-cli.md#旧卡补挂与交接)。子卡停住和家族收口的
 完整判据见 todo_hub `docs/agent/saga.md`「家族」，[回执参考](../taskboard/references/fork-cli.md#子卡停住)
-说明怎么提交。交付时统一
-[交汇报](../taskboard/SKILL.md#交汇报)，填法只在 `taskctl help dispatch report`，技能不抄。跨项目的汇报、评论和解释遵循
+说明怎么提交。人手派的共同讨论卡见[交回材料](../taskboard/references/discuss.md#交回材料)。交付时统一
+[交汇报](../taskboard/SKILL.md#交汇报)，填法以 `taskctl help dispatch report` 为准。跨项目的汇报、评论和解释遵循
 [全局合伙人宪章](../global/ETHOS.md#5-三类事才找我--结论先行)。
 
 ## 3. Windows 使用方法

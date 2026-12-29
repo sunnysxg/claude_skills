@@ -33,9 +33,6 @@ description: >
 备份不健康按 vault-ops 检查；状态未知先核对 gate 客户端/服务端合同，不从文字原因猜通过，
 不删旗标、不绕过 gate。诊断通过也不代替写入时 gate 的即时检查。
 
-同一会话第一次写库前，跑一次 `{PY} {SCRIPT} rules --gate …` 读库内规则（输出在 stderr：库根
-`CLAUDE.md` 与 `_hermes/claude-code-guide.md`）。库内规则优先于本文。
-
 ## 2. 入库：`{PY} {SCRIPT} ingest <URL> {WIRING}`
 
 `written` / `exists` 直接汇报，不再让 agent 逐篇检查和串联正常的文字路径。脚本复用固定提取与清理
@@ -129,8 +126,9 @@ Reader 之类第三方抓取服务**（为什么见 `docs/decisions.md`「抓文
 ## 3. 按需看草稿（异常处理）
 
 `work_dir` 里三个文件：`raw.md`（原文）、`ref.md`（REF 卡骨架）、`meta.json`（`raw_path` /
-`ref_path` 等）。草稿按库宪法（`_hermes/claude-code-guide.md`「笔记体系核心规则」第 2 条）只建
-骨架，agent 不往里加内容，只做下面两件：
+`ref_path` 等）。极简 A 类 REF 卡只建骨架，填标题、作者、来源链接，在「原文存档」下双链到
+`_raw/` 原文。「一句话」留白给用户写，不写 AI 摘要或要点，不加主题 tag，只保留模板自带的
+`zettelkastenReference`。检查草稿时只做下面两件：
 
 1. **扫头尾残渣**：公众号正文页会剪掉阅读器横幅、「知道了 / 微信扫一扫」页脚、文末独立的
    「不喜欢」「阅读原文」、明确的推广语和投稿合作邮箱。仅在「以上，既然看到这里了…三连」固定

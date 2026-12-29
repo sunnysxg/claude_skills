@@ -16,7 +16,6 @@ Subcommands (all print one JSON object on stdout; progress goes to stderr):
   assemble WORK_DIR        combine saved pages/NNN.md into _raw + REF drafts
   write WORK_DIR           validate drafts, create _raw then REF through the gate
   lookup URL               vault lookup only
-  rules                    print the vault's CLAUDE.md and _hermes/claude-code-guide.md (stderr)
   doctor                   check every fetcher, node/npx, gate probe
   proxy                    internal: one JSON request on stdin, runs on a Linux ssh host
 
@@ -1892,15 +1891,6 @@ def cmd_write(args) -> dict:
     return {"ok": True, "status": "written", "results": results}
 
 
-def cmd_rules(args) -> dict:
-    for path in ("CLAUDE.md", "_hermes/claude-code-guide.md"):
-        res = gate_call(cfg(args, "gate", "ARTICLE_INGEST_GATE"), {"op": "read", "path": path}, timeout=120)
-        if not res.get("ok"):
-            raise Fail(2 if res.get("status") in LINK_STATES else 1, res)
-        sys.stderr.write(f"\n===== {path}\n{res['content']}\n")
-    return {"ok": True, "status": "ok", "detail": "rules printed on stderr"}
-
-
 def cmd_doctor(args) -> dict:
     checks = {}
     for spec in fetchers_of(args):
@@ -1990,7 +1980,6 @@ def main() -> int:
     p = sub.add_parser("lookup")
     p.add_argument("url")
     wiring(p)
-    wiring(sub.add_parser("rules"))
     wiring(sub.add_parser("doctor"), fetch=True)
     sub.add_parser("proxy")
     args = ap.parse_args()
@@ -1998,7 +1987,7 @@ def main() -> int:
         if args.cmd == "proxy":
             out = local_op(json.loads(sys.stdin.buffer.read().decode("utf-8")))
         else:
-            out = {"ingest": cmd_ingest, "fetch": cmd_fetch, "write": cmd_write, "lookup": cmd_lookup, "rules": cmd_rules,
+            out = {"ingest": cmd_ingest, "fetch": cmd_fetch, "write": cmd_write, "lookup": cmd_lookup,
                    "doctor": cmd_doctor, "images": cmd_images, "assemble": cmd_assemble,
                    "transcribe": cmd_transcribe, "review": cmd_review, "resume": cmd_resume}[args.cmd](args)
         code = 0 if out.get("ok", True) else 1

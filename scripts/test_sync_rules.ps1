@@ -747,6 +747,30 @@ try {
     $result = Invoke-SyncRules -Command Doctor -Scope Skills -LocalConfigPathOverride $badSyncPlatform
     Assert-True ($result.ExitCode -ne 0) "sync_skills must fail-closed on unsupported platform in local_skills"
 
+    # Doctor GitHub HTTPS proxy Connection: close check (advisory NOTE when unset, OK when set)
+    if (Test-Path -LiteralPath $cursorPath) {
+        Remove-Item -LiteralPath $cursorPath -Force
+    }
+    $result = Invoke-SyncRules -Command Sync -Scope Rules
+    Assert-True ($result.ExitCode -eq 0) "Sync Rules should restore clean rule targets before Doctor transport test"
+
+    $isolatedGitConfig = Join-Path $tempRoot "isolated.gitconfig"
+    Write-Utf8 $isolatedGitConfig "[core]`n`tautocrlf = false`n"
+    $savedGitConfigGlobal = [Environment]::GetEnvironmentVariable("GIT_CONFIG_GLOBAL", "Process")
+    try {
+        [Environment]::SetEnvironmentVariable("GIT_CONFIG_GLOBAL", $isolatedGitConfig, "Process")
+        $result = Invoke-SyncRules -Command Doctor -Scope Rules
+        Assert-True ($result.ExitCode -eq 0) "Doctor must stay green when http.extraHeader is unset"
+        Assert-True ($result.Output.Contains("Git transport: NOTE")) "Doctor must emit advisory NOTE when http.extraHeader lacks Connection: close"
+
+        Write-Utf8 $isolatedGitConfig "[http]`n`textraHeader = Connection: close`n"
+        $result = Invoke-SyncRules -Command Doctor -Scope Rules
+        Assert-True ($result.ExitCode -eq 0) "Doctor must stay green when http.extraHeader includes Connection: close"
+        Assert-True ($result.Output.Contains("Git transport: OK (http.extraHeader includes 'Connection: close')")) "Doctor must report OK when Connection: close is configured"
+    } finally {
+        [Environment]::SetEnvironmentVariable("GIT_CONFIG_GLOBAL", $savedGitConfigGlobal, "Process")
+    }
+
     Write-Host "PASS: $testCount assertions ($psExe $($PSVersionTable.PSVersion))"
 } finally {
     $resolvedTempRoot = [System.IO.Path]::GetFullPath($tempRoot)

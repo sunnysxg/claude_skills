@@ -1,13 +1,8 @@
 ---
 name: neat-freak
 description: >-
-  Knowledge and governance cleanup, run on request: reconcile project docs, rule files
-  (CLAUDE.md/AGENTS.md), authorized agent memory, and workspace residue with
-  what the code and runtime actually do. Trigger when the user names
-  "neat-freak", "洁癖", or "/neat"; asks to tidy or sync project
-  docs/rules/memory ("把文档和记忆整理一下", "docs 和代码对不上了"), picks up a
-  weekly docs-cleanup card (每周文档整理卡), flags stale or conflicting CLAUDE.md/memory, or
-  wants to audit whether workspace rules are actually followed.
+  项目文档、规则文件（AGENTS.md/CLAUDE.md）、获准记忆与工作区残留的对齐清理。用户点名
+  neat-freak、洁癖、/neat，要求整理同步文档规则与记忆，处理每周文档整理卡，或排查过期规则和代码对不上时使用。
 ---
 
 # 洁癖 — Knowledge and Governance Closeout

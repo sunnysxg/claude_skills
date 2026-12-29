@@ -43,7 +43,7 @@
 
 ## 2026-08-20 worktree 指派规则：托管树 + 合并纪律，上限默认 3 进项目指令文件
 
-状态：部分现行；其中「上限默认 3」已于 2026-08-21 由用户改为 8，现值见 `git-workflow/references/git.md`
+状态：部分现行；自动派发工作树已由看板托管，git-workflow 已随〈2026-12-29 看板中台时代技能断舍离〉退役，人手交付保留在 `taskboard/references/deliver.md`
 
 在「多 agent 并发处理看板卡，桌面 App 已自动为部分会话建 worktree 而无配套纪律，todo_hub 出现本地 main 与 origin/main 分叉、claude_skills 出现 8 天脏树」的场景下，面对「树和分支只生不灭、成果散落在树里回不了 main」的顾虑，选「worktree 优先用 Claude Code 托管机制，规则层只写纪律（完成 = 已合并回主分支或已开 PR；认领时把树/分支登记进卡的开发上下文；同仓并行树默认 ≤3，项目指令文件可覆盖），落 git-workflow 与 taskboard skill」，否「手工 worktree SOP」「只靠 cleanupPeriodDays 自动清扫」「规则正文进 COMMON」「上限默认 5-10」「上限配置放 `_sxg`」，以达「并发不打架、树用完即收、看板可查每卡在哪干活」，接受「Codex 侧进树机制未对齐（另卡跟踪）；上限执行点在派发侧，agent 只能自查不能强制」。
 
@@ -528,3 +528,18 @@ brain 目录修改时间选最近会话」「用执行归档的时间补缺」�
 - 整格重写需要重新解释同格其他公式和换行。只保护分式就能保留原有编号和相邻内容，也无需把中文和下标猜译成 LaTeX。
 
 出处：CLAUDESKILLS-123，来源 OBSIDIANPLAY-353。
+
+## 2026-12-29 看板中台时代技能断舍离：退役 git-workflow 与野生孤儿、清退业务仓 _sxg，taskboard 瘦身单列再议
+
+状态：现行
+
+在「看板已成为日常执行中台、工作树开收与合并上线均由派发器托管，而新内核近 4 天 317 场派发轮仍有 51.7%（改代码轮 58.2%、Codex 83%）误读 196 行的 `git-workflow`，同时 `~/.codex/skills/` 残留脱离统一同步的过期技能、各项目根目录仍散落 `_sxg/` 旧尾巴」的场景下，面对「如何彻底砍掉自动轮无谓陪读、清掉会误写冻结旧库的野生孤儿与业务仓 `_sxg/` 尾巴，又不伤及自动轮中途建后续卡等真实需求」的顾虑，选「① 彻底退役 `git-workflow`（写入 `retired_skills` 自动摘除四端旧链接，不在看板阶段须知追补『只暂存本卡改动路径、不用 git add -A』半句，将 GitHub HTTPS 代理防断流 `http.extraHeader = Connection: close` 下沉进 `sync_skills` 的 `Doctor` 自检提示与 `docs/sync-design.md`）；② 删掉 `~/.codex/skills/` 下的野生孤儿 `run-sun2-research` 与 `chatgpt-web-usage`（保留 `~/.codex/chatgpt_web_usage/usage.sqlite3` 历史账本），保留零自动误触发的低频工具 `hv-analysis`、`mmd-explain` 与 Antigravity 支线插件 `side-quest`，并将 `neat-freak` 494 字英文简介压成中文短索引；③ 将 `obsidian-playground/scripts/cctodo_scan.py` 状态目录迁至 `~/.taskboard/data/cctodo_scan/`，封存各项目 `_sxg/` 存量文件至 `~/_sxg/zzz_legacy_project_sxg/` 并补齐本仓 `.gitignore`，清理 `vault-ops` 废弃包装壳 `obsidian_utf8_bridge.ps1` 并收拢 `vault_ops.py` 重复手写的 WSL 执行传输层；④ `taskboard/` 整个目录与看板跨卡 `@链接` 须知本轮暂缓不动，留待下一轮专门讨论瘦身粒度」，否「保留 40 行极简版 `git-workflow` 小抄」「往看板直接交付须知加『不用 git add -A』半句」「本轮一并按『只在主对话建卡』收窄 `taskboard` 触发器」「把 `hv-analysis` 与 `mmd-explain` 一并归档删除」「保留各业务仓 `_sxg/` 只补 `.gitignore`」，以达「`git-workflow` 在自动轮的误读率物理归零、过期孤儿与业务仓活 `_sxg/` 写口一次清退，同时给 `taskboard` 瘦身留出兼顾自动轮中途建后续卡的讨论空间」，接受「手开聊天改未写规则的陌生新仓时不再自动追问分支规范写进 `AGENTS.md`（`global/ETHOS.md` 安全底线照常生效）；`taskboard` 在自动轮的误读需待下一轮瘦身定稿后再压降」。
+
+否决理由：
+- 保留 40 行极简版 `git-workflow`：过去 60 天改代码会话里看板派发触达 `git-workflow` 与手开聊天之比为 180 : 1（1,087 次 vs 6 次），且代理防断流归 `Doctor` 脚本检查远比靠模型读文档可靠；留着极简版仍会被看到「提交 commit」的老实模型点开。
+- 往看板直接交付须知追补「只暂存本卡改动路径、不用 `git add -A`」：看板每轮已在物理隔离的专属工作树运行，Sarah 明确拍板该半句亦无必要，不往常驻阶段须知塞赘语。
+- 本轮直接按「只在主对话建卡」收窄 `taskboard`：Sarah 在侧边聊天指出自动工作轮中途也会建后续卡，到时仍需技能里的建卡与验收规矩，且技能正文与须知/`taskctl help` 的重复段值得一起梳理，故本轮 `taskboard/` 全目录与 `todo_hub` 跨卡 `@链接` 须知原样保留、单列下一轮讨论。
+- 归档删除 `hv-analysis` 与 `mmd-explain`：`hv-analysis` 已开 `disable-model-invocation: true`（在 Claude 与 Antigravity 零常驻开销、零自动误触发），`mmd-explain` 兜底双平台无头渲染中文流程图变方框，平时零打扰、要用时省事。
+- 保留业务仓 `_sxg/` 只补 `.gitignore`：草稿网页已随 TODOHUB-1317 迁入看板数据目录，只剩 `cctodo_scan` 一处活写口，一步迁完即可让业务代码仓告别 `_sxg/`。
+
+出处：CLAUDESKILLS-86（2026-12-29 Sarah 批注拍板与侧边聊天暂缓 `taskboard` 指示）；WSL 包装壳清理交接自 CLAUDESKILLS-97。

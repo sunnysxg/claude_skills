@@ -2,7 +2,7 @@
   "version": 1,
   "supported_platforms": ["windows", "linux"],
   "source_root": ".",
-  "retired_skills": ["lq", "session-log", "leader", "handoff", "pickup", "playground"],
+  "retired_skills": ["lq", "session-log", "leader", "handoff", "pickup", "playground", "git-workflow"],
   "native_clients": {
     "claude": "~/.claude/skills",
     "opencode": "~/.claude/skills"
@@ -69,17 +69,6 @@
         "antigravity": "compatible",
         "windows": "ssh_fetch_only",
         "linux": "local_fetch"
-      }
-    },
-    {
-      "name": "git-workflow",
-      "source": "git-workflow",
-      "platforms": ["windows", "linux"],
-      "targets": ["cursor", "codex", "antigravity"],
-      "compatibility": {
-        "cursor": "compatible",
-        "codex": "compatible",
-        "antigravity": "compatible"
       }
     },
     {

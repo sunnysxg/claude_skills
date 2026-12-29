@@ -1,6 +1,6 @@
 # conventions — 命名与路径规范
 
-适用范围：本 repo 所有 skill，以及 agent 在 `~/_sxg/` 下读写的一切文件。
+适用范围：本 repo 所有 skill 及配套脚本、文档（存量 `~/_sxg/` 旧档只读封存，见 §7）。
 **不适用**：人写的笔记（Obsidian vault 等）——那边维持个人习惯，本规范不管。
 
 ## 1. 大小写与分词
@@ -83,9 +83,9 @@
 
 ## 11. 本仓库（claude_skills）的 commit 模块名
 
-- 模块 = **skill 目录名**（kebab-case），如 `[session-search]`、`[git-workflow]`。
+- 模块 = **skill 目录名**（kebab-case），如 `[session-search]`、`[article-ingest]`。
 - 改 `global/` 下跨 skill 规则时用 `[global]`；改 `conventions.md`、`.gitignore` 等仓库级用 `[Repo]` 或 `[global]`。
-- 完整工作流见 `git-workflow/references/git.md`。
+- 提交与推送规则见 `AGENTS.md` 末尾「本仓库 Git 规则」。
 
 ## 12. 项目 TODO（已迁移）
 

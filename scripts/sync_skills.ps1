@@ -2062,7 +2062,42 @@ Write-Host "---"
 Write-Host "Skills: OK $ok, create/repair $created, missing $missing, conflicts $conflicts"
 Write-Host "Rules: OK $ruleOk, create/update $ruleChanges, missing/stale $ruleMissingOrStale, conflicts $ruleConflicts"
 
+if ($Command -eq "Doctor") {
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $gitCmd) {
+        Write-Host "Git transport: SKIP (git executable not found in PATH)"
+    } else {
+        $extraHeaders = @()
+        foreach ($gitKey in @("http.extraHeader", "http.https://github.com/.extraHeader")) {
+            $prevErr = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $gitOut = & git config --global --get-all $gitKey 2>$null
+                $gitRc = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevErr
+            }
+            if ($gitRc -eq 0 -and $gitOut) {
+                $extraHeaders += @($gitOut | ForEach-Object { [string]$_ })
+            }
+        }
+        $hasConnClose = $false
+        foreach ($hdr in $extraHeaders) {
+            if ($hdr -match "(?i)(^|;\s*)Connection\s*:\s*close(\s*;|$)") {
+                $hasConnClose = $true
+                break
+            }
+        }
+        if ($hasConnClose) {
+            Write-Host "Git transport: OK (http.extraHeader includes 'Connection: close')"
+        } else {
+            Write-Host "Git transport: NOTE - git global http.extraHeader lacks 'Connection: close' (recommended on proxy-chain machines: git config --global http.extraHeader `"Connection: close`")" -ForegroundColor Yellow
+        }
+    }
+}
+
 if ($conflicts -gt 0 -or $ruleConflicts -gt 0 -or
     ($Command -eq "Doctor" -and ($missing -gt 0 -or $ruleMissingOrStale -gt 0))) {
     exit 1
 }
+exit 0

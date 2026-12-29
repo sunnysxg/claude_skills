@@ -62,8 +62,12 @@ alias 的机器需各自确认并删除旧链接；不能删除 canonical 源目
 `managed_rules` 与 skill 清单并列，声明由 `global/ETHOS.md` 生成的客户端规则投影。规则
 投影不是 skill，也不是客户端根目录链接；它有独立的 DryRun、Doctor、冲突保护、历史命名平滑升级和统计。
 
-链接建立成功不等于客户端一定能加载。`git-workflow` 已改为标准 Agent Skill，并安装到
-Cursor 与 Codex；它在 Git 写操作前触发，项目规范以项目指令文件里的 Git 规则为准。
+链接建立成功不等于客户端一定能加载。`git-workflow` 已随看板接管自动工作树与提交发布流程而退役（列在
+`retired_skills`，同步时自动摘除旧受管链接）；曾沉淀在其中的 GitHub 远端连接与代理防断流配置下沉至装机自检：
+GitHub 远端统一走 HTTPS + Git Credential Manager（失败单元小可自愈且兼容系统代理），经代理链推送的机器全局设置
+`git config --global http.extraHeader "Connection: close"`（避免 curl 复用 `GET info/refs` 连接发
+`POST git-receive-pack` 时被链路掐断重发、触发假 `cannot lock ref` 报错；仅系统代理模式的机器另设
+`http.proxy http://127.0.0.1:<混合端口>`），由 `sync_skills` 的 `Doctor` / `doctor` 输出状态提示。
 `session-search` 直接读四家客户端的原始记录，不建索引、不写归档。各家位置、哪些内容算「说出口的话」和
 续聊方式都写在 [脚本](../session-search/scripts/session_search.py)里，跨机器的做法见 §7。
 
@@ -398,7 +402,7 @@ Hermes 自主的技能维护（curator、后台复盘）不改它，只有用户
    新版本。
 
 候选的首批 skill：`article-ingest`（Linux 本机抓取，gate 客户端本来就在 Lightsail）、
-`hv-analysis`、`grilling`、`steelman`、`git-workflow`。不给的：`taskboard`
+`hv-analysis`、`grilling`、`steelman`。不给的：`taskboard`
 （看板只在 SeraCC 本机）、`session-search`、`neat-freak`（依赖支持客户端的对话记录与记忆）、`ui-options`（依赖桌面侧栏渲染）。
 
 **不做的代价与门槛。** 当下没有 Hermes 必须用的新 skill；按需把单个 skill 手动拷进

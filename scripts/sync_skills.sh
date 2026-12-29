@@ -1875,7 +1875,30 @@ echo "---"
 echo "Skills: OK $ok, create/repair $created, missing $missing, conflicts $conflicts"
 echo "Rules: OK $rule_ok, create/update $rule_changes, missing/stale $rule_missing_or_stale, conflicts $rule_conflicts"
 
+if [[ "$command_name" == "doctor" ]]; then
+  if ! command -v git >/dev/null 2>&1; then
+    echo "Git transport: SKIP (git executable not found in PATH)"
+  else
+    has_conn_close=false
+    while IFS= read -r hdr; do
+      if [[ "${hdr,,}" =~ (^|;[[:space:]]*)connection[[:space:]]*:[[:space:]]*close([[:space:]]*;|[[:space:]]*$) ]]; then
+        has_conn_close=true
+        break
+      fi
+    done < <(
+      git config --global --get-all http.extraHeader 2>/dev/null || true
+      git config --global --get-all "http.https://github.com/.extraHeader" 2>/dev/null || true
+    )
+    if $has_conn_close; then
+      echo "Git transport: OK (http.extraHeader includes 'Connection: close')"
+    else
+      echo "Git transport: NOTE - git global http.extraHeader lacks 'Connection: close' (recommended on proxy-chain machines: git config --global http.extraHeader \"Connection: close\")"
+    fi
+  fi
+fi
+
 if ((conflicts > 0 || rule_conflicts > 0)) ||
   [[ "$command_name" == "doctor" && ($missing -gt 0 || $rule_missing_or_stale -gt 0) ]]; then
   exit 1
 fi
+exit 0

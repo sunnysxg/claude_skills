@@ -1046,14 +1046,44 @@ def process(res: dict, url: str) -> dict:
 
 # ---------------------------------------------------------------- drafts
 
-def slug(text: str, limit: int) -> str:
-    s = re.sub(r"[\"'“”‘’「」『』《》【】()（）\[\]{}<>`^#]+", "", text)
-    s = re.sub(r"[\\/:*?|$%&=+@!~,，。、；;：！？\s]+", "-", s)
-    return re.sub(r"-{2,}", "-", s).strip("-.")[:limit].strip("-.") or "untitled"
+MAX_TITLE_BYTES = 180
+MAX_ACCOUNT_BYTES = 72
+MAX_FILENAME_BYTES = 240
+_FORBIDDEN_FILENAME_CHARS = re.compile(r'[\x00-\x1f\x7f\\/:*?"<>|\[\]#^]+')
+
+
+def truncate_utf8(text: str, max_bytes: int) -> str:
+    """Truncate text to at most max_bytes UTF-8 bytes without splitting a character."""
+    if max_bytes <= 0:
+        return ""
+    out, used = [], 0
+    for ch in text:
+        size = len(ch.encode("utf-8"))
+        if used + size > max_bytes:
+            break
+        out.append(ch)
+        used += size
+    return "".join(out)
+
+
+def clean_filename_part(text: str) -> str:
+    """Remove filesystem and Obsidian wikilink unsafe chars while keeping readable punctuation."""
+    s = _FORBIDDEN_FILENAME_CHARS.sub(" ", text)
+    s = re.sub(r"\s+", " ", s)
+    return s.strip(" .-")
+
+
+def slug(text: str, max_bytes: int) -> str:
+    cleaned = clean_filename_part(text)
+    if not cleaned:
+        return "untitled"
+    return truncate_utf8(cleaned, max_bytes).strip(" .-") or "untitled"
 
 
 def yaml_str(s: str) -> str:
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    escaped = (s.replace("\\", "\\\\").replace('"', '\\"')
+               .replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t"))
+    return f'"{escaped}"'
 
 
 def build_drafts(meta: dict, body: str) -> dict:
@@ -1062,9 +1092,20 @@ def build_drafts(meta: dict, body: str) -> dict:
     account = re.sub(r"\s+", "", meta["account"]) or "unknown"
     author = re.sub(r"[\[\]|#^]", "", account)
     stamp = now.strftime("%Y-%m-%dT%H:%M")
-    raw_path = f"_raw/{slug(account, 24)}-{slug(meta['title'], 40)}-{pub.strftime('%Y%m%d')}.md"
-    ref_path = f"2-Zettelkasten-References/REF-{slug(meta['title'], 24)}-{slug(account, 24)}.md"
-    common = ["categories: \"[[articles]]\"", f"author: \"[[{author}]]\"", f"source: {yaml_str(meta['link'])}"]
+    title = meta["title"]
+    clean_title = clean_filename_part(title)
+    account_slug = slug(account, MAX_ACCOUNT_BYTES)
+    account_bytes = len(account_slug.encode("utf-8"))
+    pub_ymd = pub.strftime("%Y%m%d")
+    raw_title_limit = min(MAX_TITLE_BYTES, MAX_FILENAME_BYTES - (account_bytes + len(pub_ymd) + 5))
+    ref_title_limit = min(MAX_TITLE_BYTES, MAX_FILENAME_BYTES - (account_bytes + 8))
+    raw_title_slug = slug(title, raw_title_limit)
+    ref_title_slug = slug(title, ref_title_limit)
+    ref_title_truncated = bool(clean_title) and len(clean_title.encode("utf-8")) > ref_title_limit
+    raw_path = f"_raw/{account_slug}-{raw_title_slug}-{pub_ymd}.md"
+    ref_path = f"2-Zettelkasten-References/REF-{ref_title_slug}-{account_slug}.md"
+    common = [f"title: {yaml_str(title)}", "categories: \"[[articles]]\"",
+              f"author: \"[[{author}]]\"", f"source: {yaml_str(meta['link'])}"]
     if not meta["published"]:
         common.append('published: null')
         common.append('date_basis: "collected; publication date unknown"')
@@ -1072,12 +1113,14 @@ def build_drafts(meta: dict, body: str) -> dict:
         common.append(f"source_images: {meta['image_count']}")
     raw = "\n".join([
         "---", f"date: {pub:%Y-%m-%d}", "tags:", f"id: ref_{pub:%Y%m%d%H%M%S}", *common,
-        f"created: \"{stamp}\"", f"updated: \"{stamp}\"", "---", "", f"# {meta['title']}", "", body, ""])
+        f"created: \"{stamp}\"", f"updated: \"{stamp}\"", "---", "", f"# {title}", "", body, ""])
     # Skeleton only (vault constitution rule 2): no topic tags, the one-liner stays empty for her.
-    ref = "\n".join([
-        "---", f"date: {pub:%Y-%m-%d}", "tags:", "  - zettelkastenReference",
-        "topics:", f"id: zettelkastenReference{now:%Y%m%d%H%M%S}", *common, "rating:",
-        f"created: \"{stamp}\"", f"updated: \"{stamp}\"", "---", "", f"# REF · {meta['title']}", "",
+    ref_fm = ["---", f"date: {pub:%Y-%m-%d}", "tags:", "  - zettelkastenReference"]
+    if ref_title_truncated:
+        ref_fm += ["aliases:", f"  - {yaml_str(title)}"]
+    ref_fm += ["topics:", f"id: zettelkastenReference{now:%Y%m%d%H%M%S}", *common, "rating:",
+               f"created: \"{stamp}\"", f"updated: \"{stamp}\"", "---"]
+    ref = "\n".join([*ref_fm, "", f"# REF · {title}", "",
         "**一句话**：", "",
         "## 原文存档", f"[[{raw_path[:-3]}]]", "", "## 笔记", "", ""])
     return {"raw_path": raw_path, "ref_path": ref_path, "raw": raw, "ref": ref}
@@ -1720,6 +1763,9 @@ def validate(work: Path) -> tuple[dict, str, str]:
         problems.append("raw_path must be _raw/*.md")
     if not (fp.startswith("2-Zettelkasten-References/") and fp.endswith(".md")):
         problems.append("ref_path must be 2-Zettelkasten-References/*.md")
+    for label, path in (("raw_path", rp), ("ref_path", fp)):
+        if len(path.rsplit("/", 1)[-1].encode("utf-8")) > MAX_FILENAME_BYTES:
+            problems.append(f"{label} filename exceeds {MAX_FILENAME_BYTES} UTF-8 bytes")
     for name, text in (("raw.md", raw), ("ref.md", ref)):
         if not re.match(r"^---\n.*?\n---\n", text, re.S):
             problems.append(f"{name} has no frontmatter")

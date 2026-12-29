@@ -948,5 +948,104 @@ class IngestTests(unittest.TestCase):
             self.assertEqual([c[0] for c in bad_calls], ["/bin/winexec", "/bin/scp", "/bin/winexec"])
 
 
+class DraftNamingTests(unittest.TestCase):
+    """UTF-8 byte-bounded filenames, readable punctuation and frontmatter title (CLAUDESKILLS-122)."""
+
+    @staticmethod
+    def meta(title, account="数字生命卡兹克", link="https://mp.weixin.qq.com/s/naming01", published=1792071968):
+        return {"title": title, "account": account, "byline": "", "published": published, "link": link}
+
+    def test_medium_and_longest_vault_titles_stay_complete_without_aliases(self):
+        titles = [
+            "为什么 3Blue1Brown 的视频让人一眼就懂？浅谈可视化直觉与数学之美",
+            "31 岁华人女工程师猝死美国！生前听信 AI 建议停药，父亲：“自从她迷上 ChatGPT，她就不和我们说那么多了”",
+            "测试" * 30,  # 60 Chinese chars = exactly 180 UTF-8 bytes
+        ]
+        for title in titles:
+            with self.subTest(title=title):
+                draft = a.build_drafts(self.meta(title), "正文")
+                raw_name = draft["raw_path"].rsplit("/", 1)[-1]
+                ref_name = draft["ref_path"].rsplit("/", 1)[-1]
+                self.assertIn(title, ref_name)
+                self.assertIn(title, raw_name)
+                self.assertLessEqual(len(raw_name.encode("utf-8")), a.MAX_FILENAME_BYTES)
+                self.assertLessEqual(len(ref_name.encode("utf-8")), a.MAX_FILENAME_BYTES)
+                self.assertIn(f"title: {a.yaml_str(title)}", draft["raw"])
+                self.assertIn(f"title: {a.yaml_str(title)}", draft["ref"])
+                self.assertNotIn("\naliases:\n", draft["ref"])
+
+    def test_over_180_bytes_truncates_on_utf8_boundary_and_adds_ref_alias(self):
+        title = "长标题" * 34  # 102 Chinese chars = 306 UTF-8 bytes
+        draft = a.build_drafts(self.meta(title, account="测试号"), "正文")
+        ref_name = draft["ref_path"].rsplit("/", 1)[-1]
+        raw_name = draft["raw_path"].rsplit("/", 1)[-1]
+        self.assertLessEqual(len(ref_name.encode("utf-8")), a.MAX_FILENAME_BYTES)
+        self.assertLessEqual(len(raw_name.encode("utf-8")), a.MAX_FILENAME_BYTES)
+        ref_title = ref_name[len("REF-"):-len("-测试号.md")]
+        raw_title = raw_name[len("测试号-"):-len("-20261015.md")]
+        self.assertLessEqual(len(ref_title.encode("utf-8")), a.MAX_TITLE_BYTES)
+        self.assertLessEqual(len(raw_title.encode("utf-8")), a.MAX_TITLE_BYTES)
+        self.assertTrue(title.startswith(ref_title))
+        self.assertTrue(title.startswith(raw_title))
+        self.assertEqual(len(ref_title), 60)
+        self.assertIn(f"title: {a.yaml_str(title)}", draft["raw"])
+        self.assertIn(f"title: {a.yaml_str(title)}", draft["ref"])
+        self.assertIn(f"aliases:\n  - {a.yaml_str(title)}\n", draft["ref"])
+
+    def test_long_account_and_astral_chars_still_fit_240_bytes(self):
+        title = "🚀" * 50 + "标题" * 40  # 4-byte emoji + 3-byte CJK
+        account = "超长公众号名称" * 8
+        draft = a.build_drafts(self.meta(title, account=account), "正文")
+        for path in (draft["raw_path"], draft["ref_path"]):
+            name = path.rsplit("/", 1)[-1]
+            encoded = name.encode("utf-8")
+            self.assertLessEqual(len(encoded), a.MAX_FILENAME_BYTES)
+            self.assertEqual(encoded.decode("utf-8"), name)
+        self.assertIn("\naliases:\n  - ", draft["ref"])
+
+    def test_sensitive_chars_cleaned_readable_punctuation_kept_and_yaml_escaped(self):
+        title = ' ..《三体》：A\\B/C:D*E?F"G<H>I|J[K]L#M^N\r\nO\tP - .'
+        draft = a.build_drafts(self.meta(title), "正文")
+        ref_name = draft["ref_path"].rsplit("/", 1)[-1]
+        raw_name = draft["raw_path"].rsplit("/", 1)[-1]
+        for ch in '\\/:*?"<>|[]#^\r\n\t':
+            self.assertNotIn(ch, ref_name)
+            self.assertNotIn(ch, raw_name)
+        self.assertIn("《三体》：A B C D E F G H I J K L M N O P", ref_name)
+        self.assertIn(f"title: {a.yaml_str(title)}", draft["raw"])
+        self.assertIn(f"title: {a.yaml_str(title)}", draft["ref"])
+        self.assertEqual(a.slug("///???  ..--", 180), "untitled")
+        self.assertEqual(a.note_urls(draft["raw"]), ["https://mp.weixin.qq.com/s/naming01"])
+        self.assertEqual(a.note_urls(draft["ref"]), ["https://mp.weixin.qq.com/s/naming01"])
+
+    def test_validate_accepts_new_draft_and_rejects_oversized_filename(self):
+        meta = self.meta("《深度》：为什么 3Blue1Brown 的可视化方法值得反复看？" * 2)
+        draft = a.build_drafts(meta, "正文")
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            (work / "raw.md").write_text(draft["raw"], encoding="utf-8")
+            (work / "ref.md").write_text(draft["ref"], encoding="utf-8")
+            info = {**meta, "raw_path": draft["raw_path"], "ref_path": draft["ref_path"]}
+            (work / "meta.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+            a.validate(work)
+
+            too_long_ref = "2-Zettelkasten-References/REF-" + "字" * 90 + ".md"
+            info["ref_path"] = too_long_ref
+            (work / "meta.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+            with self.assertRaises(a.Fail) as failed:
+                a.validate(work)
+            self.assertEqual(failed.exception.payload["status"], "invalid_draft")
+            self.assertTrue(any("240 UTF-8 bytes" in p for p in failed.exception.payload["problems"]))
+
+    def test_truncate_utf8_edge_cases(self):
+        self.assertEqual(a.truncate_utf8("你好", 0), "")
+        self.assertEqual(a.truncate_utf8("你好", 2), "")
+        self.assertEqual(a.truncate_utf8("你好", 3), "你")
+        self.assertEqual(a.truncate_utf8("你好", 5), "你")
+        self.assertEqual(a.truncate_utf8("你好", 6), "你好")
+        self.assertEqual(a.truncate_utf8("a🚀b", 4), "a")
+        self.assertEqual(a.truncate_utf8("a🚀b", 5), "a🚀")
+
+
 if __name__ == "__main__":
     unittest.main()

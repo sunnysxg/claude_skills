@@ -48,6 +48,10 @@
   `~/.claude/skills-runtime/sync.local.json`（兼容仓内路径）。公共规则与机器私有内容分层，
   可逐客户端、逐 canonical skill 启停，也可声明本机私有技能 `local_skills`（见
   `docs/sync-design.md`）；不整文件同步用户级配置，也不因禁用自动删除链接。
+- `local_rules` 只从仓外 Markdown 读本机规则，四端落点由 manifest 的 `local_rule_targets`
+  声明。Claude 和 Codex 的独立受管块按文件合成后原子替换，Cursor 与 Antigravity 使用
+  `claude-skills-local-` 前缀的专用文件。私有正文不进 Git 或发布快照。隔离回归另跑
+  `bash scripts/test_sync_rules.sh`，字段与停用语义见 `docs/sync-design.md`。
 - 修改 skill 时完整读取其 `SKILL.md` 和本次涉及的 references/scripts；删改任何一段前先
   `git blame`（或 `git log -L`）看它是哪笔提交为什么加的——SKILL.md 是 prompt，放不下注释，
   一句话存在的理由只在 commit 正文里；同步更新 README 与相关设计文档，避免平台路径和兼容性

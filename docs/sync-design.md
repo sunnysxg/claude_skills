@@ -8,7 +8,7 @@ OpenCode 如何共享公共 skills，同时保留每台机器的认证、网络�
 | 层 | 解决的问题 | 是否进本仓库 |
 |---|---|---|
 | Git 公共层 | skills、manifest、跨平台规则、同步/检查脚本 | 是 |
-| machine override | `machine_id`、客户端/skill 启用状态、非默认安装根、本机私有技能 `local_skills` | 否，使用仓外 `~/.claude/skills-runtime/sync.local.json`（兼容仓内 `sync.local.json`） |
+| machine override | `machine_id`、客户端/skill 启用状态、非默认安装根、本机私有技能 `local_skills` 和规则 `local_rules` | 否，使用仓外 `~/.claude/skills-runtime/sync.local.json`（兼容仓内 `sync.local.json`） |
 | Remote Control | 支持的客户端与指定 host 配对，进入该 host 的项目和 task | 否，逐设备配对 |
 | SSH host | 跨机 filesystem/shell、远端项目、跨 host handoff | 否，使用本机 SSH 配置和密钥 |
 | Computer Use | 在实际执行 GUI 的 host 上控制本机应用 | 否，权限与 allowlist 均为 machine-local |
@@ -146,6 +146,46 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync_skills.ps1 -Com
 
 默认处理 Cursor、Codex 与 Antigravity；`-Client` 只能选择 manifest 当前声明的客户端。
 
+### 本机私有规则
+
+每台机器单独维护一份仓外 UTF-8 Markdown。在本机 `sync.local.json` 合入以下字段即可启用。
+`sync.local.example.json` 里的对应条目默认关闭，复制示例时先把它的 `enabled` 改为 `true`。
+
+```json
+{
+  "local_rules": [
+    { "name": "machine-facts", "source": "~/.claude/local-rules/machine-facts.md" }
+  ]
+}
+```
+
+修改源文件后，在 Windows 运行 `.\scripts\sync_skills.ps1 -Command Sync -Scope Rules`，
+在 Linux 运行 `bash scripts/sync_skills.sh sync --scope rules`。默认的全量同步也会更新。
+预览加 `-DryRun` 或 `--dry-run`，用 `Doctor` 或 `doctor` 只读检查缺失、漂移与冲突。
+只同步技能时不读取私有规则。Windows 发布快照通过相同的同步入口直接读取仓外源，
+正文不复制进快照，不参与技能指纹计算。
+
+| 客户端 | 示例条目的投影位置 |
+|---|---|
+| Claude Code | `~/.claude/CLAUDE.md` 内的 `local-machine-facts` 受管块，保留已有的 `@skills/global/CLAUDE.md` 导入 |
+| Codex | `~/.codex/AGENTS.md` 内的 `local-machine-facts` 受管块，与 `global-ethos` 分开更新 |
+| Cursor | `~/.cursor/rules/claude-skills-local-machine-facts.mdc`，带 `alwaysApply: true` |
+| Antigravity | `~/.gemini/config/rules/claude-skills-local-machine-facts-01.md` 起的 `always_on` 分片，不占用 `~/.gemini/AGENTS.md` |
+
+- `name` 必填且唯一，使用 1 到 44 个小写英文字母、数字或短横线，首字符不能是短横线。
+  生成的标记名统一加 `local-`。`source` 必填，可用 `~/`、绝对路径或相对于配置文件的路径。
+  只存机器事实与使用约定。正文会写入各客户端并随规则加载，禁止写密钥、令牌或凭据值。
+- `enabled` 默认 `true`。`platforms` 默认 `["windows","linux"]`，
+  `targets` 默认 `["claude","codex","cursor","antigravity"]`，可指定非空子集。
+  目标模板由 `skills.manifest.json` 的 `local_rule_targets` 声明。本机 `clients.<名称>.enabled`
+  控制默认选择，显式 `-Client` 或 `--client` 沿用原有选择逻辑。Claude 只参与指向它的私有规则，
+  不创建技能链接。禁用、改名或移除条目会留下原投影，旧内容仍可能被加载。首次迁移手抄内容、
+  停用或改名时，核对后清掉相应旧块和专用文件。
+- 同一文件里的受管块先合成，再按文件原子替换。源文件缺失、为空、夹带受管标记，或目标块
+  重复、嵌套、交叉、专用文件无受管标记时，预检失败，整轮规则不写入。Antigravity 沿用
+  `## ` 分节，预留文件头和标记的空间，按 CRLF 计算每片严格小于 24,000 个 UTF-8 字节。
+  单节放不下时需要拆成多个二级标题。缩短正文后只清理该条目多出的受管分片。
+
 ### 隔离核对私有技能
 
 Windows 上验证私有技能改动时，在本轮临时目录准备一份单独的 JSON 配置，只保留要测的
@@ -248,12 +288,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
 - 指向错误位置的 junction 默认报冲突；只有显式 `-RepairLinks` 才替换链接本身。
 - `retired_skills` 声明已经从安装集合移除的名称。同步只移除所选客户端内、指向本仓同名技能的联接或符号链接，包括同一发布根内的历史快照。DryRun 展示待移除链接，Doctor 报告残留。同名真实目录和外部链接保留。Antigravity 随本仓清单更新，Claude 随发布快照切换。
 - 不自动删除 manifest 之外的目录，也没有 prune 行为。
-- 默认 `Scope=All`；`-Scope Skills` 只管理 skill 链接，`-Scope Rules` 只管理全局规则。
-- Cursor 规则只写专用的 `~/.cursor/rules/claude-skills-ethos.mdc`；若同名目标文件存在但没有
+- 默认 `Scope=All`；`-Scope Skills` 只管理 skill 链接，`-Scope Rules` 处理公共和本机规则。
+- Cursor 公共规则只写专用的 `~/.cursor/rules/claude-skills-ethos.mdc`；若同名目标文件存在但没有
   管理标记，报冲突且不覆盖。声明 `legacy_paths`（如 `~/.cursor/rules/claude-skills-common.mdc`）
   时，仅当旧文件确含 `legacy_names` 的单段合法受管标记才在正式 `Sync` 时安全清理（未受管同名文件
   绝不误删；畸形旧标记报冲突）。
-- Codex 只替换 `~/.codex/AGENTS.md` 的 `claude_skills:global-ethos` 管理区块，区块前后本机内容
+- Codex 公共规则只替换 `~/.codex/AGENTS.md` 的 `claude_skills:global-ethos` 管理区块，区块前后本机内容
   原样保留；遇到 `legacy_names`（如 `claude_skills:global-common`）的单段合法旧区块时原地平滑升级
   为新标记区块（不产生双区块重复加载）；缺失标记时追加，单侧/重复/逆序标记或新旧标记并存时报冲突。
 - Antigravity 以 `antigravity_rules_dir` 模式在 `~/.gemini/config/rules/` 下生成按 `## ` 节切分的
@@ -261,12 +301,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
   字节单文件硬上限），不接管同目录其他未受管规则；收缩时仅删除确含受管标记的多余旧分片；对声明在
   `legacy_block_paths`（`~/.gemini/AGENTS.md`）中的旧受管标记块，正式 `Sync` 时安全剥离标记块并完整保留
   块外本机私有内容（无块外非空白内容时删除空壳文件），畸形标记报冲突。
-- 脚本只写选中客户端的 skill 根，不读取或复制认证、密钥、整份 Codex 配置、Computer Use
+- 脚本只写选中客户端的技能和规则目标，不读取或复制认证、密钥、整份 Codex 配置、Computer Use
   allowlist、Clash 配置或 session 归档。
 
 ## 4. Linux 使用方法
 
-Linux 使用与 Windows 相同的 manifest、仓外 `sync.local.json` 查找顺序与 `local_skills` 声明：
+Linux 使用与 Windows 相同的 manifest、仓外 `sync.local.json` 查找顺序与 `local_skills`、`local_rules` 声明：
 
 ```bash
 cp sync.local.example.json ~/.claude/skills-runtime/sync.local.json
@@ -360,7 +400,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_sync_rules.ps1
 覆盖首次创建、DryRun、Doctor 漂移、幂等不改 mtime、块外内容保留、精确旧占位迁移、
 `global-common -> global-ethos` 原地平滑升级、Antigravity 按 `## ` 分片生成与收缩清理、
 `~/.gemini/AGENTS.md` 历史受管块剥离（保留 `cpu005` 等本机内容或删除纯受管空壳）、旧受管 Cursor
-文件清理（含未受管同名文件保护），以及畸形/新旧并存/未受管文件冲突。Linux 同步器已实现对称状态机，但仍需在 Linux host 实机复验。
+文件清理（含未受管同名文件保护），以及畸形/新旧并存/未受管文件冲突。Linux 隔离回归运行 `bash scripts/test_sync_rules.sh`。两端均覆盖单源四端更新、双块合并、分片上限、冲突阻断、客户端筛选和无配置兼容性。
 
 ## 7. 会话搜索跨机器
 

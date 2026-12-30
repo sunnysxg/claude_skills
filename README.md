@@ -34,10 +34,15 @@
 - 安装集合由 [skills.manifest.json](skills.manifest.json) 声明，包括每个 skill 的目标客户端与
   支持平台；同步器不再扫描所有目录猜测 skill。
 - `sync.local.json` 是可选且不入 Git 的 machine override，推荐放仓外
-  `~/.claude/skills-runtime/sync.local.json`（优先于仓内 `sync.local.json`）。需要稳定自定义
+  `~/.claude/skills-runtime/sync.local.json`（快照运行时优先，直接运行源码时仓内配置优先）。需要稳定自定义
   `machine_id`、改安装根、关闭某个客户端/skill，或声明本机私有技能（`local_skills`）时，可参考
   [sync.local.example.json](sync.local.example.json)；完全采用 manifest 默认值时无需创建。
   关闭只停止管理该入口，不自动删除已有链接。
+- 本机规则只维护一份。把 UTF-8 Markdown 放在仓外，例如 `~/.claude/local-rules/machine-facts.md`，
+  将示例的 `local_rules` 条目合入本机配置并设 `"enabled": true`。只写凭据的使用约定，不写凭据值。
+  运行下方同步命令后，Claude Code 和 Codex 各自得到独立受管块，Cursor 和 Antigravity
+  各自得到独立规则文件。以后只改源文件再同步。原来手抄的内容不会自动删除，首次迁移时核对后去重。
+  详见[本机私有规则](docs/sync-design.md#本机私有规则)。
 - Windows 只读版本快照部署（将源码主检出与运行态解耦）：
 
   ```powershell
@@ -108,12 +113,12 @@
   并内置 Antigravity 按 `## ` 节切分后每片 `< 24,000` UTF-8 字节门禁与总体积门禁；可用 `--check` 校验同步状态）。
   四个客户端用不同的薄适配读取同一正文：
   - Claude：`~/.claude/CLAUDE.md` 导入 `skills/global/CLAUDE.md`，后者只含
-    `@ETHOS.md`；机器特有内容可继续放在用户级文件的导入行下面。
+    `@ETHOS.md`；同步本机规则时保留已有的公共导入行。
   - Cursor：同步器生成用户级
     `~/.cursor/rules/claude-skills-ethos.mdc`（`alwaysApply: true`）。这是当前 Cursor
-    3.9.16 的文件化 User Rule；同步器只管理这一文件，不接管整个 `rules/` 目录，并在升级时安全清理
+    3.9.16 的文件化 User Rule；同步器只管理声明的文件，不接管整个 `rules/` 目录，并在升级时安全清理
     确含旧受管标记的 `claude-skills-common.mdc`（未受管同名文件绝不误删）。
-  - Codex：同步器只替换 `~/.codex/AGENTS.md` 的
+  - Codex：公共规则只替换 `~/.codex/AGENTS.md` 的
     `<!-- BEGIN/END claude_skills:global-ethos -->` 标记区块（遇到单段合法旧标记
     `claude_skills:global-common` 时原地平滑升级替换），块外本机规则原样保留。
   - Antigravity：同步器以 `antigravity_rules_dir` 模式将 `global/ETHOS.md` 按二级标题 `## `

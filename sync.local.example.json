@@ -16,6 +16,13 @@
       "enabled": true
     }
   },
+  "local_rules": [
+    {
+      "name": "machine-facts",
+      "source": "~/.claude/local-rules/machine-facts.md",
+      "enabled": false
+    }
+  ],
   "local_skills": [
     {
       "name": "vault-ops",

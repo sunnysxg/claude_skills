@@ -27,6 +27,12 @@
       "unix_link_type": "antigravity_skills_json"
     }
   },
+  "local_rule_targets": [
+    { "client": "claude", "path": "~/.claude/CLAUDE.md", "mode": "managed_block" },
+    { "client": "codex", "path": "~/.codex/AGENTS.md", "mode": "managed_block" },
+    { "client": "cursor", "path": "~/.cursor/rules/claude-skills-local-{name}.mdc", "mode": "cursor_mdc" },
+    { "client": "antigravity", "path": "~/.gemini/config/rules", "mode": "antigravity_rules_dir" }
+  ],
   "managed_rules": [
     {
       "name": "global-ethos",

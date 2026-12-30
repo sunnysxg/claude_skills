@@ -296,7 +296,7 @@ function Get-AntigravityRuleShards {
     foreach ($sec in $sections) {
         $singleBytes = Measure-AntigravityManagedBlockBytes -Name $Name -BodyLf $sec
         if ($singleBytes -ge $HardLimitBytes) {
-            $firstLine = ($sec.Split([char]"`n"))[0]
+            $firstLine = if ($Name.StartsWith("local-")) { "[private]" } else { ($sec.Split([char]"`n"))[0] }
             throw "Single section '$firstLine' in managed rule '$Name' expands to $singleBytes bytes (>= $HardLimitBytes Antigravity single-file limit)"
         }
         if (-not $buffer) {
@@ -321,6 +321,67 @@ function Get-AntigravityRuleShards {
     return $shards.ToArray()
 }
 
+# Only the local config can supply external sources. Output locations stay in the manifest.
+function Get-LocalRules {
+    if (-not $localConfig) { return }
+    $prop = $localConfig.PSObject.Properties["local_rules"]
+    if ($null -eq $prop) { return }
+    if ($prop.Value -isnot [array]) { throw "local_rules must be an array" }
+    $templates = @(Get-ObjectProperty $manifest "local_rule_targets" | Where-Object { $_ })
+    $known = @($templates | ForEach-Object { $_.client })
+    $seen = @{}
+    foreach ($entry in $prop.Value) {
+        if ($entry -isnot [PSCustomObject]) { throw "Each local_rules entry must be an object" }
+        $name = Get-ObjectProperty $entry "name"
+        $source = Get-ObjectProperty $entry "source"
+        if ($name -isnot [string] -or $name -cnotmatch '^[a-z0-9][a-z0-9-]{0,43}\z' -or $seen.ContainsKey($name)) {
+            throw "Invalid or duplicate local rule name: $name"
+        }
+        $seen[$name] = $true
+        if ($source -isnot [string] -or -not $source.Trim() -or $source -match '[\x00-\x1f]') {
+            throw "Invalid local rule source: $name"
+        }
+        $enabled = $entry.PSObject.Properties["enabled"]
+        if ($null -ne $enabled -and $enabled.Value -isnot [bool]) { throw "Invalid local rule enabled: $name" }
+        $platforms = @("windows", "linux")
+        $clients = $known
+        foreach ($key in @("platforms", "targets")) {
+            $field = $entry.PSObject.Properties[$key]
+            if ($null -eq $field) { continue }
+            $allowed = if ($key -eq "targets") { $known } else { $platforms }
+            if ($field.Value -isnot [array] -or $field.Value.Count -eq 0) { throw "Invalid local rule $key for $name" }
+            foreach ($value in $field.Value) {
+                if ($value -isnot [string] -or $allowed -cnotcontains $value) { throw "Invalid local rule $key for $name" }
+            }
+            if ($key -eq "targets") { $clients = $field.Value } else { $platforms = $field.Value }
+        }
+        if (($null -ne $enabled -and -not $enabled.Value) -or $platforms -notcontains $platformName) { continue }
+        if (-not $known.Count) { throw "Manifest must declare local_rule_targets for local_rules" }
+        $targets = foreach ($template in $templates) {
+            if ($clients -contains $template.client) {
+                [PSCustomObject]@{ client = $template.client; mode = $template.mode; path = $template.path.Replace("{name}", $name) }
+            }
+        }
+        [PSCustomObject]@{ name = "local-$name"; source = $source; platforms = $platforms; targets = @($targets) }
+    }
+}
+
+function Assert-SeparateRuleBlocks {
+    param([string]$Content, [string]$Path)
+    $open = $null
+    $seen = @{}
+    foreach ($match in [regex]::Matches($Content, '(?m)^<!-- (BEGIN|END) claude_skills:([^ \r\n]+) -->\r?$')) {
+        $id = $match.Groups[2].Value
+        if ($match.Groups[1].Value -eq "BEGIN" -and -not $open -and -not $seen.ContainsKey($id)) {
+            $open = $id
+            $seen[$id] = $true
+        } elseif ($match.Groups[1].Value -eq "END" -and $open -ceq $id) {
+            $open = $null
+        } else { throw "Malformed or overlapping managed blocks in $Path" }
+    }
+    if ($open) { throw "Unclosed managed block in $Path" }
+}
+
 function Get-ManagedRulePlan {
     param(
         [Parameter(Mandatory)][string]$Name,
@@ -328,7 +389,8 @@ function Get-ManagedRulePlan {
         [Parameter(Mandatory)][string]$Mode,
         [Parameter(Mandatory)][string]$TargetPath,
         [Parameter(Mandatory)][string]$SourceContent,
-        [string]$SourceRelPath = "global/ETHOS.md",
+        [Parameter(Mandatory)][string]$Description,
+        [string]$PlannedContent,
         [AllowEmptyString()][string]$LegacyExactContent,
         [AllowEmptyCollection()][string[]]$LegacyNames = @()
     )
@@ -337,11 +399,11 @@ function Get-ManagedRulePlan {
     $markers = Get-ManagedRuleMarkers $Name
 
     $existing = Get-Item -LiteralPath $TargetPath -Force -ErrorAction SilentlyContinue
-    if ($null -eq $existing) {
+    if ($null -eq $existing -and -not $PlannedContent) {
         $newline = "`n"
         $block = New-ManagedRuleBlock -Name $Name -SourceContent $SourceContent -Newline $newline
         if ($Mode -eq "cursor_mdc") {
-            $desired = "---${newline}description: Global rules generated from claude_skills/${SourceRelPath}${newline}alwaysApply: true${newline}---${newline}$block$newline"
+            $desired = "---${newline}description: ${Description}${newline}alwaysApply: true${newline}---${newline}$block$newline"
         } else {
             $desired = "$block$newline"
         }
@@ -356,8 +418,8 @@ function Get-ManagedRulePlan {
         }
     }
 
-    if ($existing.PSIsContainer -or
-        ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+    if ($null -ne $existing -and ($existing.PSIsContainer -or
+        ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint))) {
         return [PSCustomObject]@{
             Name = $Name
             Client = $Client
@@ -369,14 +431,17 @@ function Get-ManagedRulePlan {
         }
     }
 
-    $content = [System.IO.File]::ReadAllText($TargetPath)
+    $content = if ($PlannedContent) { $PlannedContent } else { [System.IO.File]::ReadAllText($TargetPath) }
+    if ($localRules.Count -and $Mode -eq "managed_block" -and -not $PlannedContent) {
+        Assert-SeparateRuleBlocks $content $TargetPath
+    }
     $newline = Get-PreferredNewline $content
     $block = New-ManagedRuleBlock -Name $Name -SourceContent $SourceContent -Newline $newline
     $beginMatches = @(Get-MarkerMatches -Content $content -Marker $markers.Begin)
     $endMatches = @(Get-MarkerMatches -Content $content -Marker $markers.End)
 
     if ($Mode -eq "cursor_mdc") {
-        $expected = "---${newline}description: Global rules generated from claude_skills/${SourceRelPath}${newline}alwaysApply: true${newline}---${newline}$block$newline"
+        $expected = "---${newline}description: ${Description}${newline}alwaysApply: true${newline}---${newline}$block$newline"
         if ((Normalize-ManagedText $content) -ceq (Normalize-ManagedText $expected)) {
             $state = "Current"
             $detail = "generated Cursor rule is current"
@@ -720,6 +785,11 @@ function Get-LegacyBlockStripPlan {
     }
 }
 
+function Get-AntigravityRuleHeader {
+    param([string]$Description, [int]$Part, [int]$Total, [string]$Newline)
+    return "---${Newline}trigger: always_on${Newline}description: `"$Description (part $Part/$Total)`"${Newline}---$Newline"
+}
+
 function Get-AntigravityRulesDirPlans {
     param(
         [Parameter(Mandatory)][string]$Name,
@@ -727,8 +797,9 @@ function Get-AntigravityRulesDirPlans {
         [Parameter(Mandatory)][string]$TargetDir,
         [Parameter(Mandatory)][string]$FilePrefix,
         [Parameter(Mandatory)][string]$SourceContent,
-        [string]$SourceRelPath = "global/ETHOS.md",
+        [Parameter(Mandatory)][string]$Description,
         [int]$MaxShardBytes = 18000,
+        [switch]$LocalRule,
         [AllowEmptyCollection()][string[]]$LegacyNames = @()
     )
 
@@ -757,7 +828,13 @@ function Get-AntigravityRulesDirPlans {
         }
     }
 
-    $shards = @(Get-AntigravityRuleShards -Name $Name -SourceContent $SourceContent -MaxShardBytes $MaxShardBytes)
+    # Reserve room for the full CRLF frontmatter including the largest part number (99/99).
+    $limit = 24000
+    if ($LocalRule) {
+        $header = Get-AntigravityRuleHeader $Description 99 99 "`r`n"
+        $limit -= [Text.Encoding]::UTF8.GetByteCount($header)
+    }
+    $shards = @(Get-AntigravityRuleShards -Name $Name -SourceContent $SourceContent -MaxShardBytes $MaxShardBytes -HardLimitBytes $limit)
     $total = $shards.Count
     $rulePlans = @()
     $cleanupPlans = @()
@@ -777,7 +854,7 @@ function Get-AntigravityRulesDirPlans {
         if ($null -eq $existing) {
             $newline = "`n"
             $block = New-ManagedRuleBlock -Name $Name -SourceContent $shards[$i] -Newline $newline
-            $expected = "---${newline}trigger: always_on${newline}description: `"Global rules generated from claude_skills/${SourceRelPath} (part ${partNum}/${total})`"$newline---${newline}$block$newline"
+            $expected = (Get-AntigravityRuleHeader $Description $partNum $total $newline) + $block + $newline
             $rulePlans += [PSCustomObject]@{
                 Name = "$Name[$partLabel/$($total.ToString('D2'))]"
                 Client = $Client
@@ -806,7 +883,7 @@ function Get-AntigravityRulesDirPlans {
         $content = [System.IO.File]::ReadAllText($shardPath)
         $newline = Get-PreferredNewline $content
         $block = New-ManagedRuleBlock -Name $Name -SourceContent $shards[$i] -Newline $newline
-        $expected = "---${newline}trigger: always_on${newline}description: `"Global rules generated from claude_skills/${SourceRelPath} (part ${partNum}/${total})`"$newline---${newline}$block$newline"
+        $expected = (Get-AntigravityRuleHeader $Description $partNum $total $newline) + $block + $newline
 
         if ((Normalize-ManagedText $content) -ceq (Normalize-ManagedText $expected)) {
             $rulePlans += [PSCustomObject]@{
@@ -1300,13 +1377,18 @@ function Test-LocalSkillEnabled {
 }
 
 $clientNames = @($manifest.clients.PSObject.Properties | ForEach-Object { $_.Name })
+$localRules = @(if ($Scope -ne "Skills") { Get-LocalRules })
+$selectableClients = $clientNames
+if (@($localRules | Where-Object { $_.targets.client -contains "claude" }).Count) {
+    $selectableClients += "claude"
+}
 if ($Client -and $Client.Count -gt 0) {
     $selectedClients = @($Client | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 } else {
     $selectedClients = @()
-    foreach ($clientName in $clientNames) {
+    foreach ($clientName in $selectableClients) {
         $definition = Get-ObjectProperty $manifest.clients $clientName
-        $enabled = [bool]$definition.enabled_by_default
+        $enabled = $clientName -eq "claude" -or [bool]$definition.enabled_by_default
         if ($localConfig) {
             $localClients = Get-ObjectProperty $localConfig "clients"
             if ($localClients) {
@@ -1330,7 +1412,7 @@ if ($selectedClients.Count -eq 0) {
 }
 
 foreach ($clientName in $selectedClients) {
-    if ($clientNames -notcontains $clientName) {
+    if ($selectableClients -notcontains $clientName) {
         throw "Client is not declared in the manifest: $clientName"
     }
 }
@@ -1568,6 +1650,7 @@ $skillManifestPlans = @()
 $antigravityExternalNotes = @()
 if ($manageSkills) {
 foreach ($clientName in $selectedClients) {
+    if ($clientName -eq "claude") { continue }
     $definition = Get-ObjectProperty $manifest.clients $clientName
     $rootValue = [string]$definition.root
     $linkType = [string](Get-ObjectProperty $definition "windows_link_type")
@@ -1643,7 +1726,14 @@ $legacyCleanupPlans = @()
 if ($manageRules) {
     $managedRuleTargetPaths = @{}
     $managedRules = Get-ObjectProperty $manifest "managed_rules"
-    foreach ($rule in @($managedRules)) {
+    $blocks = @{}
+    $ownedNames = @{}
+    foreach ($public in @($managedRules)) {
+        if ($null -eq $public) { continue }
+        $ownedNames[$public.name] = $true
+        foreach ($old in @(Get-ObjectProperty $public "legacy_names")) { if ($old) { $ownedNames[$old] = $true } }
+    }
+    foreach ($rule in (@($managedRules) + $localRules)) {
         if ($null -eq $rule) {
             continue
         }
@@ -1674,23 +1764,36 @@ if ($manageRules) {
             continue
         }
 
-        $ruleSourceRel = ([string]$rule.source).Replace("\", "/")
-        $ruleSourcePath = Expand-PortablePath -PathValue ([string]$rule.source) -BasePath $sourceRoot
+        $private = $localRules -contains $rule
+        if ($private) {
+            if ($ownedNames.ContainsKey($ruleName)) { throw "Local rule collides with a public rule: $ruleName" }
+            if (-not @($rule.targets | Where-Object { $selectedClients -contains $_.client }).Count) { continue }
+            $description = "Local rules generated by claude_skills ($ruleName)"
+            $ruleSourcePath = Expand-PortablePath $rule.source (Split-Path -Parent $resolvedLocalConfigPath)
+        } else {
+            $description = "Global rules generated from claude_skills/" + ([string]$rule.source).Replace("\", "/")
+            $ruleSourcePath = Expand-PortablePath $rule.source $sourceRoot
+        }
         $normalizedSourceRoot = Get-NormalizedPath $sourceRoot
         $sourcePrefix = $normalizedSourceRoot + [System.IO.Path]::DirectorySeparatorChar
         $normalizedRuleSource = Get-NormalizedPath $ruleSourcePath
-        if (-not ((Test-SamePath $normalizedRuleSource $normalizedSourceRoot) -or
-            $normalizedRuleSource.StartsWith($sourcePrefix, [System.StringComparison]::OrdinalIgnoreCase))) {
+        $inside = (Test-SamePath $normalizedRuleSource $normalizedSourceRoot) -or
+            $normalizedRuleSource.StartsWith($sourcePrefix, [System.StringComparison]::OrdinalIgnoreCase)
+        if ($private -and $inside) { throw "Local rule source must be outside the repository: $ruleName" }
+        if (-not $private -and -not $inside) {
             throw "Managed rule source escapes repository: $ruleName -> $ruleSourcePath"
         }
         if (-not (Test-Path -LiteralPath $ruleSourcePath -PathType Leaf)) {
             throw "Managed rule source not found: $ruleName ($ruleSourcePath)"
         }
         $ruleSourceContent = [System.IO.File]::ReadAllText($ruleSourcePath)
+        if ($private -and (-not $ruleSourceContent.Trim() -or $ruleSourceContent.Contains([char]0) -or $ruleSourceContent -match '<!-- (BEGIN|END) claude_skills:')) {
+            throw "Empty local rule or reserved managed markers: $ruleName"
+        }
 
         foreach ($target in @($rule.targets)) {
             $targetClient = [string]$target.client
-            if ($clientNames -notcontains $targetClient) {
+            if ($selectableClients -notcontains $targetClient) {
                 throw "Managed rule target client is not declared: $ruleName -> $targetClient"
             }
             if ($selectedClients -notcontains $targetClient) {
@@ -1707,6 +1810,9 @@ if ($manageRules) {
                 throw "Refusing to manage a rule target inside the source repository: $targetPath"
             }
 
+            if ($private -and (Test-SamePath $normalizedTarget $ruleSourcePath)) {
+                throw "Local rule source is also a target: $targetPath"
+            }
             $targetProtectedNormalizedPaths = @($normalizedTarget)
             if ($mode -eq "antigravity_rules_dir") {
                 $filePrefix = [string](Get-ObjectProperty $target "file_prefix")
@@ -1720,7 +1826,7 @@ if ($manageRules) {
                 if ($null -ne $maxShardBytesProp -and $null -ne $maxShardBytesProp.Value) {
                     $maxShardBytes = [int]$maxShardBytesProp.Value
                 }
-                $dirPrefixKey = "$normalizedTarget::$($filePrefix.ToLowerInvariant())"
+                $dirPrefixKey = "${normalizedTarget}::$($filePrefix.ToLowerInvariant())"
                 if ($managedRuleTargetPaths.ContainsKey($dirPrefixKey)) {
                     throw "Duplicate Antigravity rules dir + file_prefix target: $targetPath ($filePrefix)"
                 }
@@ -1732,8 +1838,8 @@ if ($manageRules) {
                     -TargetDir $targetPath `
                     -FilePrefix $filePrefix `
                     -SourceContent $ruleSourceContent `
-                    -SourceRelPath $ruleSourceRel `
-                    -MaxShardBytes $maxShardBytes `
+                    -Description $description `
+                    -MaxShardBytes $maxShardBytes -LocalRule:$private `
                     -LegacyNames $ruleLegacyNames
 
                 foreach ($sp in @($agyDirPlans.ShardPaths)) {
@@ -1747,20 +1853,36 @@ if ($manageRules) {
                 $managedRulePlans += @($agyDirPlans.RulePlans)
                 $legacyCleanupPlans += @($agyDirPlans.CleanupPlans)
             } else {
-                if ($managedRuleTargetPaths.ContainsKey($normalizedTarget)) {
+                $previous = $blocks[$normalizedTarget]
+                if ($managedRuleTargetPaths.ContainsKey($normalizedTarget) -and
+                    -not ($private -and $mode -eq "managed_block" -and $previous -and $previous.Client -eq $targetClient)) {
                     throw "Duplicate managed rule target path: $targetPath"
                 }
+                if ($previous -and $null -eq $previous.DesiredContent) { continue }
+                $planned = if ($previous) { $previous.DesiredContent } else { $null }
                 $managedRuleTargetPaths[$normalizedTarget] = $true
                 $legacyExactContent = [string](Get-ObjectProperty $target "legacy_exact_content")
-                $managedRulePlans += Get-ManagedRulePlan `
+                $plan = Get-ManagedRulePlan -PlannedContent $planned `
                     -Name $ruleName `
                     -Client $targetClient `
                     -Mode $mode `
                     -TargetPath $targetPath `
                     -SourceContent $ruleSourceContent `
-                    -SourceRelPath $ruleSourceRel `
+                    -Description $description `
                     -LegacyExactContent $legacyExactContent `
                     -LegacyNames $ruleLegacyNames
+                if ($previous) {
+                    # Fold independent blocks into one atomic file replacement, including first creation.
+                    $previous.Name += " + $ruleName"
+                    if ($plan.State -ne "Current") {
+                        $previous.DesiredContent = $plan.DesiredContent
+                        $previous.State = $plan.State
+                        $previous.Detail = $plan.Detail
+                    }
+                } else {
+                    if ($mode -eq "managed_block") { $blocks[$normalizedTarget] = $plan }
+                    $managedRulePlans += $plan
+                }
             }
 
             $legacyPathsProp = $target.PSObject.Properties["legacy_paths"]

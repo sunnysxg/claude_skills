@@ -104,6 +104,7 @@ function Invoke-SyncRules {
     param(
         [ValidateSet("Sync", "Doctor")][string]$Command,
         [ValidateSet("All", "Skills", "Rules")][string]$Scope = "Rules",
+        [string]$Client,
         [switch]$DryRun,
         [switch]$RepairLinks,
         [string]$ScriptPathOverride,
@@ -129,6 +130,7 @@ function Invoke-SyncRules {
         $effectiveLocal = if ($LocalConfigPathOverride) { $LocalConfigPathOverride } else { $localConfigPath }
         $arguments += @("-LocalConfigPath", $effectiveLocal)
     }
+    if ($Client) { $arguments += @("-Client", $Client) }
     if ($DryRun) {
         $arguments += "-DryRun"
     }
@@ -770,6 +772,109 @@ try {
     } finally {
         [Environment]::SetEnvironmentVariable("GIT_CONFIG_GLOBAL", $savedGitConfigGlobal, "Process")
     }
+
+    Write-Host "Testing isolated local rule projections ($testCount baseline assertions passed)"
+    $claudePath = Join-Path $tempRoot "claude\CLAUDE.md"
+    $privateCursor = Join-Path $tempRoot "cursor\rules\claude-skills-local-machine-facts.mdc"
+    $privateAgy = Join-Path $agyRulesDir "claude-skills-local-machine-facts-01.md"
+    $extraAgy = Join-Path $agyRulesDir "claude-skills-local-machine-facts-02.md"
+    $facts = Join-Path $tempRoot "private dir\facts.md"
+    $targets = @($claudePath, $codexPath, $privateCursor, $privateAgy)
+    $manifest.local_rule_targets = @(
+        @{client="claude"; mode="managed_block"; path=$claudePath},
+        @{client="codex"; mode="managed_block"; path=$codexPath},
+        @{client="cursor"; mode="cursor_mdc"; path=($privateCursor.Replace("machine-facts", "{name}"))},
+        @{client="antigravity"; mode="antigravity_rules_dir"; path=$agyRulesDir}
+    )
+    Write-Utf8 $manifestPath ($manifest | ConvertTo-Json -Depth 10)
+    $entry = @{name="machine-facts"; source="private dir/facts.md"}
+    $config = @{local_rules=@($entry)}
+    Write-Utf8 $localConfigPath ($config | ConvertTo-Json -Depth 6)
+    Write-Utf8 $claudePath "@skills/global/CLAUDE.md`r`nkeep me`r`n"
+    Write-Utf8 $codexPath "before`n<!-- BEGIN claude_skills:global-common -->`nold`n<!-- END claude_skills:global-common -->`nafter`n"
+    Write-Utf8 $ethosPath "public-one"
+    Write-Utf8 $facts "private-one $cjkRule`n"
+    $result = Invoke-SyncRules Sync -DryRun
+    Assert-True ($result.ExitCode -eq 0 -and !(Test-Path $privateCursor) -and !(Test-Path $privateAgy)) "Local dry-run: $($result.Output)"
+    Assert-True ((Invoke-SyncRules Doctor).ExitCode -eq 1) "Doctor detects missing projections"
+    Assert-True ([IO.File]::ReadAllText($codexPath).Contains("global-common")) "previews must not migrate public block"
+    $result = Invoke-SyncRules Sync -Scope All
+    Assert-True ($result.ExitCode -eq 0) "All should install public and local rules: $($result.Output)"
+    foreach ($path in $targets) {
+        $text = [IO.File]::ReadAllText($path)
+        Assert-True ($text.Contains("private-one $cjkRule") -and !$text.Contains("private dir")) "private body and no path leak in $path"
+    }
+    Assert-True ([IO.File]::ReadAllText($claudePath).StartsWith("@skills/global/CLAUDE.md`r`nkeep me`r`n")) "Claude import preserved"
+    Assert-True ([IO.File]::ReadAllText($codexPath).Contains("public-one")) "public migration and private append in one write"
+    Write-Utf8 $facts "private-two $newCjkRule"
+    Write-Utf8 $ethosPath "public-two"
+    Assert-True ((Invoke-SyncRules Doctor).ExitCode -eq 1) "Doctor detects simultaneous drift"
+    $result = Invoke-SyncRules Sync
+    Assert-True ($result.ExitCode -eq 0) "Simultaneous updates: $($result.Output)"
+    foreach ($path in $targets) {
+        $text = [IO.File]::ReadAllText($path)
+        Assert-True ($text.Contains("private-two $newCjkRule") -and !$text.Contains("private-one")) "private update in $path"
+    }
+    $both = [IO.File]::ReadAllText($codexPath)
+    Assert-True ($both.Contains("before") -and $both.Contains("after") -and $both.Contains("public-two") -and !$both.Contains("public-one")) "Codex updates both blocks and preserves unrelated lines"
+    Assert-True ((Invoke-SyncRules Doctor).ExitCode -eq 0) "Doctor clean after sync"
+    $result = Invoke-SyncRules Sync
+    Assert-True ($result.ExitCode -eq 0 -and $result.Output.Contains("create/update 0,")) "idempotent: $($result.Output)"
+    Write-Utf8 $facts ("## One`n" + ($cjkRule * 1100) + "`n## Two`n" + ($newCjkRule * 1100))
+    $result = Invoke-SyncRules Sync -Client antigravity
+    Assert-True ($result.ExitCode -eq 0 -and (Test-Path $extraAgy)) "Antigravity CJK split: $($result.Output)"
+    foreach ($path in @($privateAgy, $extraAgy)) {
+        Assert-True ((Get-Item $path).Length -lt 24000) "full file under 24KB"
+    }
+    Assert-True ([IO.File]::ReadAllText($codexPath) -ceq $both) "client filter"
+    Write-Utf8 $facts ("private-title" + ("a" * 23850))
+    $result = Invoke-SyncRules Sync
+    Assert-True ($result.ExitCode -ne 0 -and !$result.Output.Contains("private-title")) "oversized full file rejected without body disclosure"
+    Write-Utf8 $facts "private-three"
+    $config.clients = @{claude=@{enabled=$false}}
+    Write-Utf8 $localConfigPath ($config | ConvertTo-Json -Depth 6)
+    $result = Invoke-SyncRules Sync
+    Assert-True ($result.ExitCode -eq 0 -and !(Test-Path $extraAgy) -and (Test-Path $agyShard1Path)) "only excess private shards removed"
+    Assert-True ([IO.File]::ReadAllText($claudePath).Contains("private-two")) "disabled Claude left alone"
+    Write-Utf8 $privateCursor "unmanaged"
+    Write-Utf8 $facts "private-four"
+    Write-Utf8 $ethosPath "public-four"
+    $result = Invoke-SyncRules Sync
+    Assert-True ($result.ExitCode -eq 1 -and [IO.File]::ReadAllText($privateCursor) -ceq "unmanaged" -and [IO.File]::ReadAllText($codexPath).Contains("public-two")) "conflicts block all writes"
+    Remove-Item -LiteralPath $privateCursor
+    Write-Utf8 $facts "<!-- BEGIN claude_skills:global-ethos -->"
+    Assert-True ((Invoke-SyncRules Sync).ExitCode -ne 0) "cannot inject a public marker"
+    Write-Utf8 $facts "private-four"
+    $nested = $both.Replace("public-two", "<!-- BEGIN claude_skills:local-machine-facts -->`npublic-two")
+    Write-Utf8 $codexPath $nested
+    Assert-True ((Invoke-SyncRules Sync).ExitCode -ne 0 -and [IO.File]::ReadAllText($codexPath) -ceq $nested) "nested blocks never overwritten"
+    Remove-Item -LiteralPath $codexPath
+    $config.local_rules = @($entry,@{name="extra";source=$facts;targets=@("codex");platforms=@("windows")})
+    Write-Utf8 $localConfigPath ($config | ConvertTo-Json -Depth 6)
+    $result = Invoke-SyncRules Sync
+    $text = [IO.File]::ReadAllText($codexPath)
+    Assert-True ($result.ExitCode -eq 0 -and $text.Contains("public-four") -and $text.Contains("local-extra") -and $text.Contains("local-machine-facts")) "compose from missing file: $($result.Output)"
+    foreach ($bad in @(
+        @{local_rules=@($entry,$entry)}, @{local_rules=$entry},
+        @{local_rules=@(@{name="bad";source=$facts;targets=@("unknown")})},
+        @{local_rules=@(@{name="bad";source=$facts;platforms=@("macos")})},
+        @{local_rules=@(@{name="bad";source=$ethosPath})},
+        @{local_rules=@(@{name="bad";source="missing.md"})}
+    )) {
+        Write-Utf8 $localConfigPath ($bad | ConvertTo-Json -Depth 6)
+        Assert-True ((Invoke-SyncRules Sync).ExitCode -ne 0) "invalid local_rules rejected: $($bad | ConvertTo-Json -Depth 6)"
+    }
+    Assert-True ((Invoke-SyncRules Sync -Scope Skills -DryRun).ExitCode -eq 0) "skills-only ignores missing private rule"
+    Write-Utf8 $localConfigPath (@{local_rules=@(
+        @{name="disabled"; source="missing.md"; enabled=$false},
+        @{name="other"; source="missing.md"; platforms=@("linux")}
+    )} | ConvertTo-Json -Depth 6)
+    Assert-True ((Invoke-SyncRules Sync).ExitCode -eq 0) "disabled and off-platform rules require no local file"
+    Write-Utf8 $localConfigPath "{}"
+    Write-Utf8 $ethosPath "public-five"
+    $result = Invoke-SyncRules Sync
+    $text = [IO.File]::ReadAllText($codexPath)
+    Assert-True ($result.ExitCode -eq 0 -and $text.Contains("public-five") -and $text.Contains("private-four")) "removing local_rules leaves former projections untouched"
 
     Write-Host "PASS: $testCount assertions ($psExe $($PSVersionTable.PSVersion))"
 } finally {

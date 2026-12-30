@@ -236,6 +236,12 @@ try {
                     unix_link_type = "antigravity_skills_json"
                 }
             }
+            local_rule_targets = @(
+                @{client="claude"; mode="managed_block"; path=(Join-Path $clientsRoot "claude\CLAUDE.md")},
+                @{client="codex"; mode="managed_block"; path=$codexRulePath},
+                @{client="cursor"; mode="cursor_mdc"; path=(Join-Path $clientsRoot "cursor\rules\claude-skills-local-{name}.mdc")},
+                @{client="antigravity"; mode="antigravity_rules_dir"; path=$agyRulesDir}
+            )
             managed_rules = @(
                 [ordered]@{
                     name = "global-ethos"
@@ -769,7 +775,10 @@ try {
 
     # Place sync.local.json inside <RuntimeRoot> (must take precedence over <RepoRoot>/sync.local.json!)
     $runtimeLocalConfigPath = Join-Path $runtimeRoot "sync.local.json"
+    $factsPath = Join-Path $runtimeRoot "local-rules\facts.md"
+    Write-Utf8 $factsPath "synthetic rule version one"
     Write-Utf8 $runtimeLocalConfigPath (@{
+        local_rules = @(@{name="facts"; source="local-rules/facts.md"})
         machine_id = "runtime-local-host"
         clients = @{
             cursor = @{ enabled = $true }
@@ -894,6 +903,27 @@ process.stdout.write(h.digest("hex"));
     Assert-True ($metaLocal1.commit -eq $shaF) "local release meta commit must match shaF"
     Assert-True ($metaLocal1.localSkillsHash -ceq $expectedHash1) "local release meta localSkillsHash must match v1 SHA-256 contract"
     Assert-True ((@($metaLocal1.localSkills) -join ",") -ceq "alpha-ops,vault-ops") "meta localSkills must be Ordinal-sorted active names"
+
+    $localRulePaths = @(
+        (Join-Path $clientsRoot "claude\CLAUDE.md"),
+        $codexRulePath,
+        (Join-Path $clientsRoot "cursor\rules\claude-skills-local-facts.mdc"),
+        (Join-Path $agyRulesDir "claude-skills-local-facts-01.md")
+    )
+    foreach ($path in $localRulePaths) {
+        Assert-True ([IO.File]::ReadAllText($path).Contains("synthetic rule version one")) "deployed local rule in $path"
+    }
+    Assert-True (-not (Test-Path (Join-Path $releaseLocal1 "local-rules"))) "no private rules directory in the release"
+    $leaks = Get-ChildItem -LiteralPath $releaseLocal1 -File -Force -Recurse | Select-String -SimpleMatch "synthetic rule version one"
+    Assert-True ($null -eq $leaks) "private body must not enter the release or metadata"
+    Write-Utf8 $factsPath "synthetic rule version two"
+    $res = Invoke-Script -ScriptPath (Join-Path $linkPath "scripts\sync_skills.ps1") -Arguments @(
+        "-Command", "Sync", "-Scope", "Rules"
+    )
+    Assert-True ($res.ExitCode -eq 0) "refresh through the active snapshot: $($res.Output)"
+    foreach ($path in $localRulePaths) {
+        Assert-True ([IO.File]::ReadAllText($path).Contains("synthetic rule version two")) "updated from outside snapshot: $path"
+    }
 
     # Verify local skills are real read-only files (not junctions) and excluded files are absent
     $snapVaultDirItem = Get-Item -LiteralPath (Join-Path $releaseLocal1 "vault-ops") -Force

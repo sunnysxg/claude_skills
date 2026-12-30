@@ -124,7 +124,12 @@ expand_path() {
       value="$base/$value"
       ;;
   esac
-  realpath -m -- "$value"
+  if [[ "${3:-}" == target && -L "$value" ]]; then
+    # Keep the final component visible for symlink checks.
+    printf '%s/%s\n' "$(realpath -m -- "$(dirname -- "$value")")" "$(basename -- "$value")"
+  else
+    realpath -m -- "$value"
+  fi
 }
 
 get_releases_root_from_source() {
@@ -281,7 +286,7 @@ render_managed_block() {
 render_cursor_rule() {
   local name="$1"
   local source_path="$2"
-  local source_rel="$3"
+  local description="$3"
   local newline_name="$4"
   local output_path="$5"
   local block_path="$6"
@@ -291,7 +296,7 @@ render_cursor_rule() {
   render_managed_block "$name" "$source_path" "$newline_name" "$block_path"
   {
     printf '%s' "---${newline}"
-    printf '%s' "description: Global rules generated from claude_skills/${source_rel}${newline}"
+    printf '%s' "description: ${description}${newline}"
     printf '%s' "alwaysApply: true${newline}"
     printf '%s' "---${newline}"
     cat -- "$block_path"
@@ -299,10 +304,15 @@ render_cursor_rule() {
   } >"$output_path"
 }
 
+antigravity_header() {
+  local description="$1" part="$2" total="$3" newline="$4"
+  printf '%s' "---${newline}trigger: always_on${newline}description: \"${description} (part ${part}/${total})\"${newline}---${newline}"
+}
+
 render_antigravity_rule_shard() {
   local name="$1"
   local source_path="$2"
-  local source_rel="$3"
+  local description="$3"
   local part_num="$4"
   local total_parts="$5"
   local newline_name="$6"
@@ -313,10 +323,7 @@ render_antigravity_rule_shard() {
 
   render_managed_block "$name" "$source_path" "$newline_name" "$block_path"
   {
-    printf '%s' "---${newline}"
-    printf '%s' "trigger: always_on${newline}"
-    printf '%s' "description: \"Global rules generated from claude_skills/${source_rel} (part ${part_num}/${total_parts})\"${newline}"
-    printf '%s' "---${newline}"
+    antigravity_header "$description" "$part_num" "$total_parts" "$newline"
     cat -- "$block_path"
     printf '%s' "$newline"
   } >"$output_path"
@@ -354,7 +361,11 @@ compute_antigravity_shards_json() {
   local name="$1"
   local source_path="$2"
   local max_shard_bytes="$3"
-  local hard_limit_bytes=24000
+  local hard_limit_bytes=24000 header_bytes
+  if [[ "$5" == local ]]; then
+    header_bytes="$(antigravity_header "$4" 99 99 $'\r\n' | wc -c)"
+    hard_limit_bytes=$((hard_limit_bytes - header_bytes))
+  fi
 
   [[ "$max_shard_bytes" =~ ^[0-9]+$ ]] ||
     die "invalid max_shard_bytes ($max_shard_bytes) for $name"
@@ -426,7 +437,7 @@ inspect_antigravity_rule_shard() {
   local name="$1"
   local target_path="$2"
   local shard_source_path="$3"
-  local source_rel="$4"
+  local description="$4"
   local part_num="$5"
   local total_parts="$6"
   local allowed_names_csv="$7"
@@ -450,7 +461,7 @@ inspect_antigravity_rule_shard() {
   expected_block="$scratch_dir/block"
   normalized_existing="$scratch_dir/existing.norm"
   normalized_expected="$scratch_dir/expected.norm"
-  render_antigravity_rule_shard "$name" "$shard_source_path" "$source_rel" "$part_num" "$total_parts" \
+  render_antigravity_rule_shard "$name" "$shard_source_path" "$description" "$part_num" "$total_parts" \
     "$(preferred_newline_name "$target_path")" "$expected_path" "$expected_block"
   normalize_text_file "$target_path" "$normalized_existing"
   normalize_text_file "$expected_path" "$normalized_expected"
@@ -507,7 +518,7 @@ inspect_managed_rule() {
   local mode="$2"
   local target_path="$3"
   local source_path="$4"
-  local source_rel="$5"
+  local description="$5"
   local legacy_exact="$6"
   local legacy_names_csv="$7"
   local begin_marker end_marker begin_count end_count begin_line end_line
@@ -541,7 +552,7 @@ inspect_managed_rule() {
     expected_block="$scratch_dir/block"
     normalized_existing="$scratch_dir/existing.norm"
     normalized_expected="$scratch_dir/expected.norm"
-    render_cursor_rule "$name" "$source_path" "$source_rel" "$(preferred_newline_name "$target_path")" \
+    render_cursor_rule "$name" "$source_path" "$description" "$(preferred_newline_name "$target_path")" \
       "$expected_path" "$expected_block"
     normalize_text_file "$target_path" "$normalized_existing"
     normalize_text_file "$expected_path" "$normalized_expected"
@@ -830,7 +841,7 @@ render_managed_rule_target() {
   local state="$3"
   local target_path="$4"
   local source_path="$5"
-  local source_rel="$6"
+  local description="$6"
   local output_path="$7"
   local part_num="${8:-1}"
   local total_parts="${9:-1}"
@@ -838,41 +849,44 @@ render_managed_rule_target() {
 
   newline_name="$(preferred_newline_name "$target_path")"
   scratch_dir="$(dirname -- "$output_path")"
-  block_path="$scratch_dir/.managed-block.$$"
+  block_path="$(mktemp "$scratch_dir/.managed-block.XXXXXX")"
+  rule_temp_files+=("$block_path")
   begin_marker="$(managed_begin_marker "$name")"
   end_marker="$(managed_end_marker "$name")"
 
   if [[ "$mode" == "cursor_mdc" ]]; then
-    render_cursor_rule "$name" "$source_path" "$source_rel" "$newline_name" "$output_path" "$block_path"
+    render_cursor_rule "$name" "$source_path" "$description" "$newline_name" "$output_path" "$block_path"
     rm -f -- "$block_path"
     return
   fi
 
   if [[ "$mode" == "antigravity_rules_dir" ]]; then
-    render_antigravity_rule_shard "$name" "$source_path" "$source_rel" "$part_num" "$total_parts" \
+    render_antigravity_rule_shard "$name" "$source_path" "$description" "$part_num" "$total_parts" \
       "$newline_name" "$output_path" "$block_path"
     rm -f -- "$block_path"
     return
   fi
 
   render_managed_block "$name" "$source_path" "$newline_name" "$block_path"
+  local newline=$'\n'
+  [[ "$newline_name" == crlf ]] && newline=$'\r\n'
   case "$state" in
     MissingFile|Legacy)
       cat -- "$block_path" >"$output_path"
-      printf '\n' >>"$output_path"
+      printf '%s' "$newline" >>"$output_path"
       ;;
     Unmanaged)
       cat -- "$target_path" >"$output_path"
       if [[ -s "$target_path" ]]; then
-        last_byte="$(tail -c 1 -- "$target_path" | od -An -t u1 | tr -d '[:space:]')"
-        if [[ "$last_byte" == "10" ]]; then
-          printf '\n' >>"$output_path"
-        else
-          printf '\n\n' >>"$output_path"
+        local ending
+        ending="$(tail -c 4 -- "$target_path"; printf .)"
+        if [[ "$ending" != *"$newline$newline." ]]; then
+          [[ "$ending" == *"$newline." ]] || printf '%s' "$newline" >>"$output_path"
+          printf '%s' "$newline" >>"$output_path"
         fi
       fi
       cat -- "$block_path" >>"$output_path"
-      printf '\n' >>"$output_path"
+      printf '%s' "$newline" >>"$output_path"
       ;;
     Stale|LegacyBlock:*)
       if [[ "$state" == LegacyBlock:* ]]; then
@@ -883,23 +897,16 @@ render_managed_rule_target() {
         replace_begin="$begin_marker"
         replace_end="$end_marker"
       fi
-      awk -v begin="$replace_begin" -v end="$replace_end" -v block="$block_path" '
-        {
-          comparable = $0
-          sub(/\r$/, "", comparable)
-        }
-        comparable == begin {
-          while ((getline replacement < block) > 0) print replacement
-          close(block)
-          replacing = 1
-          next
-        }
-        replacing && comparable == end {
-          replacing = 0
-          next
-        }
-        !replacing { print }
-      ' "$target_path" >"$output_path"
+      # Match whole marker lines and preserve both surrounding byte ranges, even without a final LF.
+      local begin_line end_line
+      begin_line="$(grep -nFx -- "$replace_begin" <(sed 's/\r$//' "$target_path") | cut -d: -f1)"
+      end_line="$(grep -nFx -- "$replace_end" <(sed 's/\r$//' "$target_path") | cut -d: -f1)"
+      {
+        head -n "$((begin_line - 1))" -- "$target_path"
+        cat -- "$block_path"
+        sed -n "${end_line}s/^<!-- END claude_skills:[^ ]* -->//p" "$target_path"
+        tail -n "+$((end_line + 1))" -- "$target_path"
+      } >"$output_path"
       ;;
     *)
       die "cannot render managed rule state: $state"
@@ -996,6 +1003,37 @@ machine_id_raw="$(
 machine_id="$(normalize_machine_id "$machine_id_raw")"
 
 mapfile -t manifest_clients < <(jq -r '.clients | keys[]' "$manifest_path")
+# Only the override supplies private sources. Destinations and modes belong to the manifest.
+local_rules='[]'
+if $manage_rules && jq -e 'has("local_rules")' <<<"$local_json" >/dev/null; then
+  local_rules="$(jq -ce --argjson cfg "$local_json" '
+    (.local_rule_targets // []) as $templates |
+    [$templates[].client] as $clients |
+    [(.managed_rules // [])[] | .name, .legacy_names[]?] as $public |
+    def subset($allowed):
+      type == "array" and length > 0 and all(.[]; type == "string" and (. as $v | $allowed | index($v) != null));
+    $cfg.local_rules |
+    if type != "array" or (length != (map(.name) | unique | length)) then error("invalid or duplicate local_rules") else . end |
+    map(
+      if type != "object" or (.name | type != "string" or (test("^[a-z0-9][a-z0-9-]{0,43}\\z") | not)) or
+         (.source | type != "string" or (test("\\S") | not) or test("[[:cntrl:]]")) or
+         (has("enabled") and (.enabled | type != "boolean")) or
+         (has("platforms") and (.platforms | subset(["windows","linux"]) | not)) or
+         (has("targets") and (.targets | subset($clients) | not))
+      then error("invalid local_rules entry") else . end |
+      select(.enabled != false and ((.platforms // ["linux"]) | index("linux"))) |
+      . as $entry | ("local-" + .name) as $id |
+      if ($public | index($id)) != null or ($clients | length) == 0 then error("missing local_rule_targets or conflicting rule name") else . end |
+      {name:$id, source:.source, platforms:["linux"], targets:[
+        $templates[] | .client as $client | select(($entry.targets // $clients) | index($client)) |
+        {client,mode,path:(.path | gsub("\\{name\\}"; $entry.name))}
+      ]}
+    )' "$manifest_path")" || die "invalid local_rules"
+fi
+selectable_clients=("${manifest_clients[@]}")
+if jq -e 'any(.[].targets[]; .client=="claude")' <<<"$local_rules" >/dev/null; then
+  selectable_clients+=("claude")
+fi
 declare -a selected_clients=()
 
 if ((${#requested_clients[@]})); then
@@ -1004,13 +1042,14 @@ if ((${#requested_clients[@]})); then
     selected_clients+=("$client")
   done
 else
-  for client in "${manifest_clients[@]}"; do
+  for client in "${selectable_clients[@]}"; do
     enabled="$(
       jq -r \
         --arg client "$client" \
         --argjson local "$local_json" \
         'if $local.clients[$client].enabled != null
          then $local.clients[$client].enabled
+         elif $client == "claude" then true
          else .clients[$client].enabled_by_default
          end' \
         "$manifest_path"
@@ -1022,7 +1061,7 @@ fi
 ((${#selected_clients[@]})) || die "no clients are enabled or selected"
 
 for client in "${selected_clients[@]}"; do
-  printf '%s\n' "${manifest_clients[@]}" | grep -Fxq -- "$client" ||
+  printf '%s\n' "${selectable_clients[@]}" | grep -Fxq -- "$client" ||
     die "client is not declared in manifest: $client"
 done
 
@@ -1045,6 +1084,7 @@ mapfile -t retired_skills < <(jq -r '.[]' <<<"$retired_json")
 retirement_releases_root="$(get_releases_root_from_source "$source_root")"
 
 for client in "${selected_clients[@]}"; do
+  [[ "$client" != claude ]] || continue
   unix_link_type="$(jq -r --arg client "$client" '.clients[$client].unix_link_type' "$manifest_path")"
   [[ "$unix_link_type" == "symlink" || "$unix_link_type" == "antigravity_skills_json" ]] ||
     die "client declares unsupported unix_link_type: $client -> $unix_link_type"
@@ -1252,6 +1292,7 @@ while IFS= read -r local_skill; do
 done < <(jq -r '(.skills // {}) | keys[]' <<<"$local_json")
 
 for client in "${selected_clients[@]}"; do
+  [[ "$client" != claude ]] || continue
   root_value="$(
     jq -r \
       --arg client "$client" \
@@ -1329,7 +1370,7 @@ declare -a rule_marker_names=()
 declare -a rule_clients=()
 declare -a rule_modes=()
 declare -a rule_sources=()
-declare -a rule_source_rels=()
+declare -a rule_descriptions=()
 declare -a rule_targets=()
 declare -a rule_legacy=()
 declare -a rule_states=()
@@ -1340,7 +1381,18 @@ declare -a legacy_cleanup_clients=()
 declare -a legacy_cleanup_targets=()
 declare -a legacy_cleanup_states=()
 declare -a legacy_cleanup_staged=()
-declare -A seen_rule_targets=()
+declare -A seen_rule_targets=() block_indices=() staged_blocks=() local_sources=()
+
+assert_separate_blocks() {
+  awk '
+    /^<!-- (BEGIN|END) claude_skills:[^ ]+ -->\r?$/ {
+      if ($2 == "BEGIN" && !opened && !seen[$3]++) opened=$3
+      else if ($2 == "END" && opened == $3) opened=""
+      else exit 1
+    }
+    END { if (opened) exit 1 }
+  ' "$1" || die "malformed or overlapping managed blocks in $1"
+}
 
 declare -a rule_temp_files=()
 cleanup_temp_files() {
@@ -1364,7 +1416,30 @@ if $manage_rules; then
   ' "$manifest_path" >/dev/null ||
     die "managed_rules target fields (legacy_names/legacy_paths/legacy_block_paths/file_prefix/max_shard_bytes) have invalid types"
 
-  while IFS=$'\x1f' read -r rule_name rule_source rule_platforms rule_legacy_names target_client target_value rule_mode legacy_exact file_prefix max_shard_bytes legacy_paths_csv legacy_block_paths_csv; do
+  rule_rows="$(
+    jq -r --argjson private "$local_rules" '
+      (((.managed_rules // [])[] | ["public", .]), ($private[] | ["local", .])) |
+      .[0] as $origin | .[1] as $rule |
+      $rule.targets[] |
+      [
+        $origin, $rule.name,
+        $rule.source,
+        ($rule.platforms | join(",")),
+        (($rule.legacy_names // []) | join(",")),
+        .client,
+        .path,
+        .mode,
+        (.legacy_exact_content // ""),
+        (.file_prefix // ""),
+        (if .max_shard_bytes == null then "" else (.max_shard_bytes | tostring) end),
+        ((.legacy_paths // []) | join(",")),
+        ((.legacy_block_paths // []) | join(","))
+      ] |
+      join("\u001f")
+    ' "$manifest_path"
+  )" || die "cannot enumerate rule targets"
+
+  while IFS=$'\x1f' read -r origin rule_name rule_source rule_platforms rule_legacy_names target_client target_value rule_mode legacy_exact file_prefix max_shard_bytes legacy_paths_csv legacy_block_paths_csv; do
     [[ -n "$rule_name" ]] || continue
     [[ "$rule_name" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] ||
       die "invalid managed rule name: $rule_name"
@@ -1377,7 +1452,7 @@ if $manage_rules; then
           die "managed rule legacy_name must differ from current name: $rule_name"
       done
     fi
-    printf '%s\n' "${manifest_clients[@]}" | grep -Fxq -- "$target_client" ||
+    printf '%s\n' "${selectable_clients[@]}" | grep -Fxq -- "$target_client" ||
       die "managed rule target client is not declared: $rule_name -> $target_client"
 
     client_selected=false
@@ -1399,13 +1474,34 @@ if $manage_rules; then
 
     [[ "$rule_mode" == "managed_block" || "$rule_mode" == "cursor_mdc" || "$rule_mode" == "antigravity_rules_dir" ]] ||
       die "unsupported managed rule mode: $rule_name -> $rule_mode"
-    rule_source_path="$(expand_path "$rule_source" "$source_root")"
-    [[ "$rule_source_path" == "$source_root/"* ]] ||
-      die "managed rule source escapes repository: $rule_name -> $rule_source_path"
-    [[ -f "$rule_source_path" ]] ||
-      die "managed rule source not found: $rule_name -> $rule_source_path"
+    if [[ "$origin" == local ]]; then
+      source_file="$(expand_path "$rule_source" "$(dirname -- "$local_config_path")")"
+      [[ "$source_file" != "$source_root/"* && -f "$source_file" ]] ||
+        die "local rule requires a file outside the repository: $rule_name"
+      if [[ -z "${local_sources[$rule_name]+x}" ]]; then
+        # Snapshot once so a concurrent edit cannot split a run across two versions.
+        snapshot="$(mktemp)"
+        rule_temp_files+=("$snapshot")
+        jq -Rrs 'sub("^\uFEFF"; "") | gsub("\r\n?"; "\n") | sub("\n+$"; "") |
+          if (test("\\S") | not) or test("<!-- (BEGIN|END) claude_skills:"; "i") or (index("\u0000") != null)
+          then error("empty local rule or reserved managed markers") else . end' "$source_file" >"$snapshot"
+        local_sources[$rule_name]="$snapshot"
+      fi
+      rule_source_path="${local_sources[$rule_name]}"
+      rule_source="Local rules generated by claude_skills ($rule_name)"
+    else
+      rule_source_path="$(expand_path "$rule_source" "$source_root")"
+      [[ "$rule_source_path" == "$source_root/"* ]] ||
+        die "managed rule source escapes repository: $rule_name -> $rule_source_path"
+      [[ -f "$rule_source_path" ]] ||
+        die "managed rule source not found: $rule_name -> $rule_source_path"
+      rule_source="Global rules generated from claude_skills/$rule_source"
+    fi
 
-    rule_target_path="$(expand_path "$target_value" "$repo_root")"
+    rule_target_path="$(expand_path "$target_value" "$repo_root" target)"
+    if [[ "$origin" == local && "$rule_target_path" == "$source_file" ]]; then
+      die "local rule source is also a target: $rule_target_path"
+    fi
     [[ "$rule_target_path" != "$source_root" && "$rule_target_path" != "$source_root/"* ]] ||
       die "refusing to manage a rule target inside the source repository: $rule_target_path"
 
@@ -1436,14 +1532,14 @@ if $manage_rules; then
         rule_clients+=("$target_client")
         rule_modes+=("$rule_mode")
         rule_sources+=("$rule_source_path")
-        rule_source_rels+=("$rule_source")
+        rule_descriptions+=("$rule_source")
         rule_targets+=("$rule_target_path")
         rule_legacy+=("")
         rule_states+=("UnsafeTarget")
         rule_part_nums+=("1")
         rule_total_parts+=("1")
       else
-        shards_json="$(compute_antigravity_shards_json "$rule_name" "$rule_source_path" "$max_shard_bytes")"
+        shards_json="$(compute_antigravity_shards_json "$rule_name" "$rule_source_path" "$max_shard_bytes" "$rule_source" "$origin")"
         total_shards="$(jq 'length' <<<"$shards_json")"
         total_label="$(printf '%02d' "$total_shards")"
         declare -A desired_shard_names=()
@@ -1471,7 +1567,7 @@ if $manage_rules; then
           rule_clients+=("$target_client")
           rule_modes+=("$rule_mode")
           rule_sources+=("$shard_tmp")
-          rule_source_rels+=("$rule_source")
+          rule_descriptions+=("$rule_source")
           rule_targets+=("$shard_target_path")
           rule_legacy+=("")
           rule_states+=("$shard_state")
@@ -1498,18 +1594,44 @@ if $manage_rules; then
         unset desired_shard_names
       fi
     else
-      [[ -z "${seen_rule_targets[$rule_target_path]+x}" ]] ||
-        die "duplicate managed rule target path: $rule_target_path"
+      previous="${block_indices[$rule_target_path]:-}"
+      input="$rule_target_path"
+      if [[ -n "${seen_rule_targets[$rule_target_path]+x}" ]]; then
+        [[ "$origin" == local && "$rule_mode" == managed_block && -n "$previous" &&
+           "${rule_clients[$previous]}" == "$target_client" ]] || die "duplicate managed rule target path: $rule_target_path"
+        case "${rule_states[$previous]}" in UnsafeTarget|Malformed|UnmanagedFile) continue ;; esac
+        input="${staged_blocks[$rule_target_path]:-$rule_target_path}"
+      elif [[ "$local_rules" != '[]' && "$rule_mode" == managed_block && -f "$input" && ! -L "$input" ]]; then
+        assert_separate_blocks "$input"
+      fi
       seen_rule_targets["$rule_target_path"]=1
-      rule_state="$(inspect_managed_rule "$rule_name" "$rule_mode" "$rule_target_path" \
+      rule_state="$(inspect_managed_rule "$rule_name" "$rule_mode" "$input" \
         "$rule_source_path" "$rule_source" "$legacy_exact" "$rule_legacy_names")"
+
+      if [[ "$local_rules" != '[]' && "$rule_mode" == managed_block ]]; then
+        # Compose all blocks against the planned file, then commit it once after preflight.
+        case "$rule_state" in
+          MissingFile|Legacy|LegacyBlock:*|Unmanaged|Stale)
+            staged="$(mktemp)"
+            rule_temp_files+=("$staged")
+            render_managed_rule_target "$rule_name" "$rule_mode" "$rule_state" "$input" "$rule_source_path" "$rule_source" "$staged"
+            staged_blocks["$rule_target_path"]="$staged"
+            ;;
+        esac
+        if [[ -n "$previous" ]]; then
+          rule_names[$previous]+=" + $rule_name"
+          if [[ "$rule_state" != Current ]]; then rule_states[$previous]="$rule_state"; fi
+          continue
+        fi
+        block_indices["$rule_target_path"]="${#rule_names[@]}"
+      fi
 
       rule_names+=("$rule_name")
       rule_marker_names+=("$rule_name")
       rule_clients+=("$target_client")
       rule_modes+=("$rule_mode")
       rule_sources+=("$rule_source_path")
-      rule_source_rels+=("$rule_source")
+      rule_descriptions+=("$rule_source")
       rule_targets+=("$rule_target_path")
       rule_legacy+=("$legacy_exact")
       rule_states+=("$rule_state")
@@ -1573,27 +1695,7 @@ if $manage_rules; then
       unset seen_legacy_block_paths
     fi
     unset target_protected_paths
-  done < <(
-    jq -r '
-      (.managed_rules // [])[] as $rule |
-      $rule.targets[] |
-      [
-        $rule.name,
-        $rule.source,
-        ($rule.platforms | join(",")),
-        (($rule.legacy_names // []) | join(",")),
-        .client,
-        .path,
-        .mode,
-        (.legacy_exact_content // ""),
-        (.file_prefix // ""),
-        (if .max_shard_bytes == null then "" else (.max_shard_bytes | tostring) end),
-        ((.legacy_paths // []) | join(",")),
-        ((.legacy_block_paths // []) | join(","))
-      ] |
-      join("\u001f")
-    ' "$manifest_path"
-  )
+  done <<<"$rule_rows"
 fi
 
 echo "machine_id: $machine_id"
@@ -1663,16 +1765,21 @@ for index in "${!rule_names[@]}"; do
         target_parent="$(dirname -- "$target_path")"
         mkdir -p -- "$target_parent"
         temp_path="$(mktemp "$target_parent/.managed-rule.XXXXXX")"
-        render_managed_rule_target \
-          "${rule_marker_names[$index]}" \
-          "${rule_modes[$index]}" \
-          "$state" \
-          "$target_path" \
-          "${rule_sources[$index]}" \
-          "${rule_source_rels[$index]}" \
-          "$temp_path" \
-          "${rule_part_nums[$index]}" \
-          "${rule_total_parts[$index]}"
+        rule_temp_files+=("$temp_path")
+        if [[ -n "${staged_blocks[$target_path]+x}" ]]; then
+          cat -- "${staged_blocks[$target_path]}" >"$temp_path"
+        else
+          render_managed_rule_target \
+            "${rule_marker_names[$index]}" \
+            "${rule_modes[$index]}" \
+            "$state" \
+            "$target_path" \
+            "${rule_sources[$index]}" \
+            "${rule_descriptions[$index]}" \
+            "$temp_path" \
+            "${rule_part_nums[$index]}" \
+            "${rule_total_parts[$index]}"
+        fi
         if [[ -f "$target_path" ]]; then
           chmod --reference="$target_path" "$temp_path"
         fi

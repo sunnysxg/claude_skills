@@ -17,7 +17,10 @@
 
 ## 用哪个入口
 
-目标是本机看板时照常用 `taskctl`。新建跨板卡的查重与写入都走目标看板的入口。
+**已知卡号**，在 SeraCC 和无影都直接用 `taskctl issue get <卡号>` 读正文、`taskctl comment list <卡号>` 读评论。
+卡在另一块看板时，这两条命令会自动转过去读，输出会标明来自哪块看板。
+
+**搜索、建卡和其他写操作**不会自动跨板。目标是本机看板时照常用 `taskctl`。新建跨板卡的查重与写入都走目标看板的入口。
 
 - **无影 → SeraCC**：用无影已部署的 PowerShell 包装命令。它给生产 `taskctl` 传 `--client-pem`
   客户端证书选项，经 HTTPS 向 SeraCC 证明身份，只作用于本次调用。下例在无影运行，正文文件使用 UTF-8。
@@ -36,7 +39,7 @@
   node scripts/wuying_taskboard.mjs create --project "<无影项目 id>" --title "<标题>" --description-file <正文文件> --acceptance-file <验收标准文件> --status todo
   ```
 
-无影 SSH 入口提供 `search`、`get`、`create`。查重已发现一张应该追加评论的无影旧卡时，保留该卡并使用无影本机的写入入口处理；本轮无法在无影追加时，说明卡号和未写入的原因。失败时先看退出码和错误；跨板建卡若回包前断线，先在目标项目查重确认是否已写入，再决定是否重试。入口维护及故障排查查 todo_hub 的 `docs/agent/access.md`。
+无影 SSH 入口用于 `search` 和 `create`。查重已发现一张应该追加评论的无影旧卡时，保留该卡并使用无影本机的写入入口处理；本轮无法在无影追加时，说明卡号和未写入的原因。失败时先看退出码和错误；跨板建卡若回包前断线，先在目标项目查重确认是否已写入，再决定是否重试。入口维护及故障排查查 todo_hub 的 `docs/agent/access.md`。
 
 ## 查历史卡
 
@@ -48,8 +51,9 @@ Sarah 问「我做过某某卡吗」且没限定看板时，两边各查一次�
 | 无影 | `taskctl issue search --all-projects <词>` | `& $seracc issue search --all-projects <词>`，证书入口查 SeraCC 全部项目 |
 
 结果带上所属看板；任一边查询失败，说明哪一边暂时查不到。无影 SSH 搜索在远端裁剪，只返回
-`identifier`（卡号）、`title`（标题）、`status`（状态）、`projectId`（项目 id）。SeraCC 确需看无影正文时，
-另跑 `node scripts/wuying_taskboard.mjs get <卡号>`；确需读评论才加 `--comments`。
+`identifier`（卡号）、`title`（标题）、`status`（状态）、`projectId`（项目 id）。
+
+查到卡号后，确需看正文时直接用 `taskctl issue get <卡号>`，确需读评论时用 `taskctl comment list <卡号>`，两块看板都一样。
 
 ## 数据边界
 

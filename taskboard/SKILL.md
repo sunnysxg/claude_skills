@@ -6,6 +6,7 @@ description: SeraCC 与无影待办看板：查历史卡、判断建卡落点、
 # taskboard — 操作中央看板
 
 待办的事实源是卡片所属的看板。默认 `taskctl` 连本机（todo_hub 仓 `dashi-taskboard/` 里的 dashi fork）。
+有卡号就直接用 `taskctl issue get <卡号>` 读正文、`taskctl comment list <卡号>` 读评论。卡在另一块看板时，这两条命令会自动转过去读并标明来源。
 在 SeraCC 或无影新建卡、查历史卡前，先读[跨看板路由](references/cross-board.md)。按派发须知操作已有卡时，使用须知指定的看板。
 `taskctl` 输出 JSON，默认只回用得上的字段，直接读，不接管道裁剪；读卡、搜卡、列卡要全部内容加 `--full`。
 改卡、发评论只回一行回执，带新的 `version`。读评论默认是纯文本读物，要结构带 `--json`。卡片编号以看板或 prompt 给出的为准，不猜、不派生、不改写前缀——编号错了会把工作记到别人的卡上。

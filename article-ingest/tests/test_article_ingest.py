@@ -1143,7 +1143,7 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][:2], ["/bin/winexec", "winhost"])
 
-    def test_remote_os_falls_through_to_posix_ssh_and_short_circuits_unreachable(self):
+    def test_remote_os_confirms_linux_and_short_circuits_unreachable(self):
         a._remote_os.clear()
         calls = []
 
@@ -1151,8 +1151,10 @@ class IngestTests(unittest.TestCase):
             calls.append(cmd)
             if cmd[0] == "/bin/winexec" and cmd[1] == "linuxhost":
                 return argparse.Namespace(returncode=255, stdout=b"", stderr="bash: powershell: command not found\nwinexec: 连不上 linuxhost（SSH 退出码 127）".encode("utf-8"))
-            if cmd[0] == "ssh" and cmd[-2] == "linuxhost":
-                return argparse.Namespace(returncode=0, stdout=b"Linux\n", stderr=b"")
+            if cmd[0] == "sftp" and cmd[-1] == "linuxhost":
+                self.assertEqual(kwargs["input"], b"get /proc/sys/kernel/ostype ostype\n")
+                (Path(kwargs["cwd"]) / "ostype").write_bytes(b"Linux\n")
+                return argparse.Namespace(returncode=0, stdout=b"", stderr=b"")
             if cmd[0] == "/bin/winexec" and cmd[1] == "downhost":
                 return argparse.Namespace(returncode=255, stdout=b"", stderr="winexec: 连不上 downhost（SSH 退出码 255）".encode("utf-8"))
             raise AssertionError(f"unexpected command: {cmd}")
@@ -1160,11 +1162,108 @@ class IngestTests(unittest.TestCase):
         with patch.object(a, "find_winexec", return_value="/bin/winexec"), patch.object(a.subprocess, "run", side_effect=fake_run):
             self.assertEqual(a.remote_os("linuxhost"), "posix")
             self.assertEqual(a.remote_os("downhost"), "down")
-        self.assertEqual([c[0] for c in calls], ["/bin/winexec", "ssh", "/bin/winexec"])
+        self.assertEqual([c[0] for c in calls], ["/bin/winexec", "sftp", "/bin/winexec"])
+
+    def test_cold_fetchers_never_run_ssh_on_missing_or_broken_winexec(self):
+        for tool, probe, status in (
+            (None, None, "winexec_missing"),
+            ("winexec", OSError("cannot start"), "winexec_probe_failed"),
+            ("winexec", argparse.Namespace(returncode=1, stdout=b"", stderr=b"denied"), "winexec_probe_failed"),
+            ("winexec", argparse.Namespace(returncode=0, stdout=b"", stderr=b""), "winexec_probe_failed"),
+            ("winexec", argparse.Namespace(returncode=255, stdout=b"", stderr=b"SSH exit code 127"), "winexec_probe_failed"),
+        ):
+            def run(cmd, **kwargs):
+                if cmd[0] == "winexec":
+                    if isinstance(probe, Exception):
+                        raise probe
+                    return probe
+                if cmd[0] == "sftp":
+                    return argparse.Namespace(returncode=1, stdout=b"", stderr=b"No such file")
+                self.fail(f"unexpected command on an unidentified host: {cmd}")
+
+            for entry in ("page", "images", "doctor"):
+                with self.subTest(entry=entry, probe=probe), tempfile.TemporaryDirectory() as td, \
+                        patch.dict(a._remote_os, clear=True), patch.object(a, "find_winexec", return_value=tool), \
+                        patch.object(a.subprocess, "run", side_effect=run) as proc, \
+                        patch.object(a, "find_npx", return_value="npx"), patch.dict(os.environ, ARTICLE_INGEST_GATE=""):
+                    spec = "ssh:fresh-alias"
+                    args = argparse.Namespace(work_dir=td, fetch=spec)
+                    if entry == "doctor":
+                        result = a.cmd_doctor(args)
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(result["status"], "degraded")
+                        self.assertIn("winexec", result["checks"][spec])
+                        self.assertIn("No such file", result["check_details"][spec])
+                    else:
+                        with self.assertRaises(a.Fail) as failed:
+                            if entry == "page":
+                                a.attempt(spec, URL)
+                            else:
+                                a.save_json(Path(td) / "source.json", a.xhs_content(page(images=1), URL))
+                                a.cmd_images(args)
+                        self.assertEqual(failed.exception.code, 3)
+                        self.assertEqual(failed.exception.payload["status"], status)
+                        self.assertIn("winexec", failed.exception.payload["detail"])
+                        self.assertFalse((Path(td) / "images").exists())
+                    self.assertNotIn("fresh-alias", a._remote_os)
+                    self.assertEqual([c.args[0][0] for c in proc.call_args_list],
+                                     ["winexec", "sftp"] if tool else ["sftp"])
+
+    def test_linux_probe_requires_success_and_exact_kernel_type_before_gate_or_fetch(self):
+        for rc, data in ((0, None), (0, b""), (0, b"not Linux"), (1, b"Linux\n"),
+                         (None, FileNotFoundError("sftp")), (None, a.subprocess.TimeoutExpired("sftp", 40))):
+            def run(cmd, **kwargs):
+                self.assertEqual(cmd[0], "sftp")
+                if isinstance(data, Exception):
+                    raise data
+                if data is not None:
+                    (Path(kwargs["cwd"]) / "ostype").write_bytes(data)
+                return argparse.Namespace(returncode=rc, stdout=b"Linux\n", stderr=b"")
+
+            with self.subTest(rc=rc, data=data), patch.dict(a._remote_os, clear=True), \
+                    patch.object(a, "find_winexec", return_value=None), patch.object(a.subprocess, "run", side_effect=run):
+                gate = a.gate_call("ssh:unknown", {"op": "lookup", "keys": []})
+                self.assertEqual(gate["status"], "unreachable")
+                with self.assertRaises(a.Fail) as failed:
+                    a.attempt("ssh:unknown", URL)
+                self.assertEqual(failed.exception.payload["status"], "winexec_missing")
+                self.assertNotIn("unknown", a._remote_os)
+
+    def test_winexec_timeout_stops_before_other_transports(self):
+        with patch.dict(a._remote_os, clear=True), patch.object(a, "find_winexec", return_value="winexec"), \
+                patch.object(a.subprocess, "run", side_effect=a.subprocess.TimeoutExpired("winexec", 40)) as proc:
+            self.assertEqual(a.attempt("ssh:offline", URL)["kind"], "network")
+            self.assertEqual(a.gate_call("ssh:offline", {"op": "probe"})["status"], "unreachable")
+            self.assertEqual([c.args[0][0] for c in proc.call_args_list], ["winexec"])
+
+    def test_linux_without_winexec_uses_ssh_for_proxy_and_images(self):
+        image = b"GIF89a-payload"
+
+        def run(cmd, **kwargs):
+            if cmd[0] == "sftp":
+                self.assertEqual(cmd[-1], "relay")
+                (Path(kwargs["cwd"]) / "ostype").write_bytes(b"Linux\n")
+                return argparse.Namespace(returncode=0, stdout=b"", stderr=b"")
+            self.assertEqual((cmd[0], cmd[-2]), ("ssh", "relay"))
+            if cmd[-1].startswith("mkdir -p "):
+                return argparse.Namespace(returncode=0)
+            if cmd[-1].startswith("python3 "):
+                self.assertEqual(json.loads(kwargs["input"]), {"op": "attempt", "url": URL})
+                return argparse.Namespace(returncode=0, stdout=b'{"kind":"article","body":"ok"}')
+            self.assertTrue(cmd[-1].startswith("curl "))
+            return argparse.Namespace(returncode=0, stdout=image)
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(a._remote_os, clear=True), \
+                patch.object(a, "_shipped", set()), patch.object(a, "find_winexec", return_value=None), \
+                patch.object(a.subprocess, "run", side_effect=run) as proc:
+            self.assertEqual(a.attempt("ssh:relay", URL)["body"], "ok")
+            a.save_json(Path(td) / "source.json", {**a.xhs_content(page(images=1), URL), "via": "ssh:relay"})
+            a.cmd_images(argparse.Namespace(work_dir=td, fetch=None))
+            self.assertEqual((Path(td) / "images/001.img").read_bytes(), image)
+            self.assertEqual([c.args[0][0] for c in proc.call_args_list], ["sftp", "ssh", "ssh", "ssh"])
 
     def test_windows_attempt_uses_winexec_and_scp_then_cleans_remote_temp(self):
         a._remote_os.clear()
-        a._remote_os["winhost"] = "windows"
         html_bytes = "<html><body><div id=\"js_content\">中文正文</div><meta property=\"og:title\" content=\"标题\"></body></html>".encode("utf-8")
         sha = hashlib.sha256(html_bytes).hexdigest()
         remote_tmp = r"C:\Users\demo\AppData\Local\Temp\article_ingest_fake.html"
@@ -1172,6 +1271,8 @@ class IngestTests(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             calls.append((cmd, kwargs.get("input")))
+            if cmd[0] == "/bin/winexec" and kwargs.get("input") == b"Write-Output $env:OS\n":
+                return argparse.Namespace(returncode=0, stdout=b"Windows_NT\r\n", stderr=b"")
             if cmd[0] == "/bin/winexec" and len(cmd) > 5:
                 return argparse.Namespace(
                     returncode=0,
@@ -1195,7 +1296,7 @@ class IngestTests(unittest.TestCase):
             res = a.attempt("ssh:winhost", "https://mp.weixin.qq.com/s/abcdefgh")
         self.assertEqual(res["kind"], "article")
         self.assertEqual(res["meta"]["title"], "标题")
-        self.assertEqual([c[0][0] for c in calls], ["/bin/winexec", "/bin/scp", "/bin/winexec"])
+        self.assertEqual([c[0][0] for c in calls], ["/bin/winexec", "/bin/winexec", "/bin/scp", "/bin/winexec"])
 
     def test_windows_attempt_missing_winexec_fails_without_ssh_fallback(self):
         a._remote_os.clear()

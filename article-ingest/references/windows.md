@@ -44,6 +44,17 @@ defuddle 走本机 `npx`（Node 自带），首次会从 npm 拉 `defuddle@0.19.
 别的 Windows 机器按自己的 ssh alias 填；也可以设 `ARTICLE_INGEST_FETCH` /
 `ARTICLE_INGEST_GATE` 环境变量代替参数。
 
+## 远端系统探测
+
+网页、图片和 `doctor` 首次遇到一个别名时，先用 `winexec` 确认 Windows。超时或明确连不上就报不可达。
+缺工具、启动失败或回包无法确认时，只用文件传输通道 `sftp` 读取 `/proc/sys/kernel/ostype`。
+只有读取成功且内容为 `Linux` 才会用 SSH 执行命令。远端 gate 只支持 Linux，查重先运行时会直接做这项只读检查。
+同一进程复用已确认的结果。远端 Linux 需开放 SFTP 并允许读取该文件，本机需有 OpenSSH 的 `sftp`。
+
+无法确认 Linux 时，缺工具报 `winexec_missing`，工具启动或回包异常报 `winexec_probe_failed`，
+网页和图片退出码为 3。`doctor` 报 `degraded`，退出码为 1，具体原因见 `check_details`。
+探测阶段同样禁止向未知主机发裸 SSH 命令。
+
 ## 坑
 
 - 草稿和图片默认在调用机器的 `~/article_archive/`，不是缓存，不自动清理；可用

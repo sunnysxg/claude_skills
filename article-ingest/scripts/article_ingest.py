@@ -27,6 +27,7 @@ Machine wiring comes from flags or environment, never from hostnames:
   ARTICLE_INGEST_WORK_ROOT         persistent local drafts/images (default ~/article_archive)
   ARTICLE_INGEST_OCR_PYTHON        optional Python executable with the pinned OCR dependencies
   ARTICLE_INGEST_WINEXEC           optional absolute path to winexec (default: PATH, then ~/.taskboard/data/bin)
+Remote shell commands require Linux confirmed via SFTP (/proc/sys/kernel/ostype).
 A Linux ssh fetcher fetches and converts on that host and returns only Markdown (a WeChat page is
 ~3.5 MB of HTML); a Windows ssh fetcher runs curl.exe via winexec into a remote temp file, fetches
 the bytes back with scp (SHA-256 verified), removes the remote temp file, and converts locally.
@@ -194,17 +195,6 @@ def require_scp() -> str:
     return found
 
 
-def _looks_like_windows_ssh_rejection(stderr: str) -> bool:
-    low = stderr.lower()
-    return (
-        "winexec" in low
-        or "'uname'" in low
-        or "is not recognized as an internal or external command" in low
-        or "不是内部或外部命令" in stderr
-        or "commandnotfoundexception" in low
-    )
-
-
 def _parse_win_meta(out: str) -> tuple[str | None, str | None]:
     remote_path = remote_sha = None
     for ln in out.splitlines():
@@ -248,51 +238,69 @@ def _scp_fetch(scp: str, alias: str, remote_path: str, expected_sha: str | None,
         return data
 
 
-def remote_os(alias: str) -> str:
-    if alias not in _remote_os:
-        winexec = find_winexec()
-        if winexec:
-            try:
-                r = subprocess.run(
-                    [winexec, alias, "--timeout", "15"],
-                    input=b"Write-Output $env:OS\n",
-                    capture_output=True,
-                    timeout=40,
-                )
-                out = r.stdout.decode("utf-8", "replace").strip()
-                err = r.stderr.decode("utf-8", "replace")
-                if r.returncode == 0 and "Windows_NT" in out:
-                    _remote_os[alias] = "windows"
-                    return _remote_os[alias]
-                if r.returncode == 255 and re.search(r"SSH\s*(?:退出码|exit(?:\s+code)?)\s*255\b", err, re.I):
-                    _remote_os[alias] = "down"
-                    return _remote_os[alias]
-            except subprocess.TimeoutExpired:
-                _remote_os[alias] = "down"
-                return _remote_os[alias]
-            except OSError:
-                pass
-        try:
+def _require_linux(alias: str) -> None:
+    """Only a positive file-subsystem check can authorize shell commands."""
+    if alias in _remote_os:
+        if _remote_os[alias] == "posix":
+            return
+        raise Fail(2, {"ok": False, "status": "unreachable", "detail": f"{alias}: {_remote_os[alias]}, expected Linux"})
+    try:
+        with tempfile.TemporaryDirectory(prefix="article_ingest_os_") as td:
             r = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, "uname -s"],
-                capture_output=True,
-                stdin=subprocess.DEVNULL,
-                timeout=40,
+                ["sftp", "-b", "-", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", alias],
+                input=b"get /proc/sys/kernel/ostype ostype\n", cwd=td, capture_output=True, timeout=40,
             )
-            err = r.stderr.decode("utf-8", "replace")
-            if r.returncode == 0 and r.stdout.decode("utf-8", "replace").strip():
+            if r.returncode == 0 and (Path(td) / "ostype").read_bytes().strip() == b"Linux":
                 _remote_os[alias] = "posix"
-            elif _looks_like_windows_ssh_rejection(err):
-                _remote_os[alias] = "windows"
-            else:
-                _remote_os[alias] = "down"
-        except (subprocess.TimeoutExpired, OSError):
+                return
+            reason = r.stderr.decode("utf-8", "replace").strip()[-300:] or f"unexpected result (rc={r.returncode})"
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        reason = str(exc)
+    raise Fail(2, {"ok": False, "status": "unreachable",
+                   "detail": f"{alias}: SFTP could not confirm Linux via /proc/sys/kernel/ostype: {reason}"})
+
+
+def remote_os(alias: str) -> str:
+    if alias in _remote_os:
+        return _remote_os[alias]
+    try:
+        winexec = require_winexec()
+        r = subprocess.run([winexec, alias, "--timeout", "15"], input=b"Write-Output $env:OS\n",
+                           capture_output=True, timeout=40)
+    except subprocess.TimeoutExpired:
+        _remote_os[alias] = "down"
+        return "down"
+    except Fail as exc:
+        failure = exc
+    except OSError as exc:
+        failure = Fail(3, {"ok": False, "status": "winexec_probe_failed", "detail": f"cannot start winexec: {exc}"})
+    else:
+        if r.returncode == 0 and b"Windows_NT" in r.stdout.splitlines():
+            _remote_os[alias] = "windows"
+            return "windows"
+        err = r.stderr.decode("utf-8", "replace").strip()
+        if r.returncode == 255 and re.search(r"SSH\s*(?:退出码|exit(?:\s+code)?)\s*255\b", err, re.I):
             _remote_os[alias] = "down"
+            return "down"
+        failure = Fail(3, {"ok": False, "status": "winexec_probe_failed",
+                           "detail": f"winexec did not confirm Windows (rc={r.returncode}) {err[-300:]}".rstrip()})
+
+    # Even a PowerShell command-not-found error is not proof of a Linux target.
+    try:
+        _require_linux(alias)
+    except Fail as exc:
+        failure.payload["detail"] += "; " + exc.payload["detail"]
+        raise failure from exc
     return _remote_os[alias]
 
 
 def proxy_call(alias: str, req: dict, timeout: int) -> dict:
     """Run this same script on a Linux ssh host (shipped on first use, so it never drifts)."""
+    # Gate lookup may ship the proxy before the first fetch, even to the same alias.
+    try:
+        _require_linux(alias)
+    except Fail as exc:
+        return exc.payload
     if alias not in _shipped:
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", alias,
                             "mkdir -p .cache/article_ingest && cat > " + REMOTE_SCRIPT],
@@ -1764,9 +1772,7 @@ def cmd_images(args) -> dict:
             if kind == "down":
                 raise Fail(1, {"ok": False, "status": "image_failed", "page": item["page"],
                                "detail": f"ssh {alias} unreachable"})
-            if kind == "windows":
-                data = win_fetch_image(alias, item["url"], item["page"])
-            else:
+            if kind == "posix":
                 cmd = ["curl", "-f", "-sS", "-L", "--max-time", "60", "-A", MOBILE_UA, item["url"]]
                 ssh_cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, shlex.join(cmd)]
                 try:
@@ -1777,6 +1783,8 @@ def cmd_images(args) -> dict:
                     raise Fail(1, {"ok": False, "status": "image_failed", "page": item["page"],
                                    "detail": "download failed or not an image; refresh the share link with fetch"})
                 data = r.stdout
+            else:
+                data = win_fetch_image(alias, item["url"], item["page"])
         elif spec == "local" and os.name != "nt":
             cmd = ["curl", "-f", "-sS", "-L", "--max-time", "60", "-A", MOBILE_UA, item["url"]]
             try:
@@ -2299,21 +2307,21 @@ def cmd_write(args) -> dict:
 
 
 def cmd_doctor(args) -> dict:
-    checks = {}
+    checks, details = {}, {}
     for spec in fetchers_of(args):
         if spec == "local":
             checks[spec] = "refused on Windows" if os.name == "nt" else ("ok" if shutil.which("curl") else "missing curl")
         elif spec.startswith("ssh:"):
-            kind = remote_os(spec[4:])
-            if kind == "windows":
-                if not find_winexec():
-                    checks[spec] = "missing winexec"
-                elif not shutil.which("scp"):
-                    checks[spec] = "missing scp"
-                else:
-                    checks[spec] = "windows"
-            else:
+            try:
+                kind = remote_os(spec[4:])
+                if kind == "windows":
+                    require_winexec()
+                    require_scp()
                 checks[spec] = kind
+            except Fail as exc:
+                checks[spec] = {"winexec_missing": "missing winexec", "scp_missing": "missing scp"}.get(
+                    exc.payload["status"], "refused: winexec probe failed")
+                details[spec] = exc.payload["detail"]
         else:
             checks[spec] = "invalid spec"
     checks["npx"] = find_npx() or "missing"
@@ -2339,6 +2347,8 @@ def cmd_doctor(args) -> dict:
     if not gate_ok:
         bad.append("gate")
     out = {"ok": not bad, "status": "ok" if not bad else "degraded", "checks": checks}
+    if details:
+        out["check_details"] = details
     if probe is not None:
         out["gate_probe"] = probe
     return out

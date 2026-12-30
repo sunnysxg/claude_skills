@@ -107,6 +107,35 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(result["checks"]["ssh:test"], "missing scp")
 
+    def test_cold_fetchers_keep_linux_gate_and_check_windows_tools_after_probe(self):
+        def run(cmd, **kwargs):
+            if cmd[0] == "sftp":
+                if cmd[-1] == "relay":
+                    (Path(kwargs["cwd"]) / "ostype").write_bytes(b"Linux\n")
+                    return Mock(returncode=0)
+                return Mock(returncode=1, stderr=b"No such file")
+            if cmd[0] == "winexec":
+                return Mock(returncode=0, stdout=b"Windows_NT\r\n")
+            self.assertEqual((cmd[0], cmd[-2]), ("ssh", "relay"))
+            return Mock(returncode=0, stdout=b'{"ok":true,"status":"ok","backup_ok":true}')
+
+        for tools, expected, calls in (
+            ([None, None], "missing winexec", ["sftp", "sftp"]),
+            ([None, "winexec", None], "missing winexec", ["sftp", "winexec"]),
+            ([None, "winexec", "winexec"], "missing scp", ["sftp", "winexec"]),
+        ):
+            argv = ["article_ingest.py", "doctor", "--fetch", "ssh:relay,ssh:desktop", "--gate", "ssh:relay"]
+            output = io.StringIO()
+            with self.subTest(tools=tools), patch.object(a.sys, "argv", argv), patch.dict(a._remote_os, clear=True), \
+                    patch.object(a, "_shipped", set()), patch.object(a, "find_winexec", side_effect=tools), \
+                    patch.object(a, "find_npx", return_value="npx"), patch.object(a.shutil, "which", return_value=None), \
+                    patch.object(a.subprocess, "run", side_effect=run) as proc, redirect_stdout(output):
+                self.assertEqual(a.main(), 1)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["status"], "degraded")
+            self.assertEqual(result["checks"], {"ssh:relay": "posix", "ssh:desktop": expected, "npx": "npx", "gate": "ok"})
+            self.assertEqual([c.args[0][0] for c in proc.call_args_list], calls + ["ssh", "ssh"])
+
 
 if __name__ == "__main__":
     unittest.main()

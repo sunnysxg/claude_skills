@@ -588,3 +588,17 @@ brain 目录修改时间选最近会话」「用执行归档的时间补缺」�
 - 保留小图、重复图和初始隐藏的根，过滤明确隐藏的子树、非正文标签及只有微信固定类名的空图槽。核验通过后按已知文末结构剪尾。代价是可能留下装饰，未知结构或无法核对的转换会停止出稿。存量修复只在原文能定位时插入，保留人工修改和已经剪掉的推广。
 
 出处：CLAUDESKILLS-133、OBSIDIANPLAY-366。
+
+## 2026-12-31 文章入库先确认 Linux 再用 SSH 执行命令
+
+状态：现行
+
+同一个 `ssh:<别名>` 可以指向 Windows 或 Linux。用 `winexec` 确认 Windows，用 SFTP 只读获取
+`/proc/sys/kernel/ostype` 确认 Linux。否决向未知主机发送 `uname` 试探、从工具报错推断系统或在代码里列机器名。
+这样 Linux 抓取不依赖 `winexec`，Windows 在第一次探测时也不会收到裸 SSH 命令。代价是远端 Linux
+需要允许 SFTP 读取内核标识，同一进程只需确认一次。
+
+- 看到拒绝信息时命令已经发出。工具缺失、启动异常、找不到 PowerShell 都不能证明对端是 Linux。
+- 查重可能先于抓取运行，远端 gate 发送脚本前也要确认 Linux。
+
+出处：CLAUDESKILLS-135、CLAUDESKILLS-87。

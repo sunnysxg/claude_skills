@@ -764,6 +764,29 @@ def find_npx() -> str | None:
     return cands[-1] if cands else None
 
 
+# npx puts the pinned package's bin directory on PATH, not on Node's import path.
+# Keep this adapter in the shipped script so SSH and local conversion use the same options.
+WECHAT_RENDERER = """
+const fs = require('node:fs'), path = require('node:path');
+const bin = process.env.PATH.split(path.delimiter).find(dir =>
+    path.basename(dir) === '.bin' && fs.existsSync(path.join(dir, 'defuddle')));
+if (!bin) throw Error('defuddle package not found on npx PATH');
+const { Defuddle } = require(path.join(bin, '..', 'defuddle', 'dist', 'node.js'));
+// The standardizer discards headings with no following text, including their children.
+const end = require('node:crypto').randomUUID().replaceAll('-', '');
+const body = fs.readFileSync('page.html', 'utf8');
+const page = '<html><body><div id="js_content">' + body + '<p>' + end + '</p></div></body></html>';
+Defuddle(page, 'https://mp.weixin.qq.com/', {
+    markdown: true, contentSelector: '#js_content', useAsync: false,
+    removeSmallImages: false, removeLowScoring: false, removeContentPatterns: false,
+    removeExactSelectors: false, removePartialSelectors: false, removeHiddenElements: false
+}).then(({ content }) => {
+    if (!content.endsWith(end)) throw Error('lost #js_content end marker');
+    process.stdout.write(content.slice(0, -end.length));
+});
+"""
+
+
 def defuddle(html_path: Path, as_json: bool = False) -> str:
     """Convert a page; one with nothing to extract comes back empty, any other failure raises."""
     npx = find_npx()
@@ -771,8 +794,13 @@ def defuddle(html_path: Path, as_json: bool = False) -> str:
         raise Fail(3, {"ok": False, "status": "node_missing", "detail": "npx not found (PATH or ~/.nvm)"})
     env = dict(os.environ)
     env["PATH"] = str(Path(npx).parent) + os.pathsep + env.get("PATH", "")
-    cmd = [npx, "-y", DEFUDDLE, "parse", str(html_path), "--markdown"] + (["--json"] if as_json else [])
-    r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=300, env=env)
+    if as_json:  # Generic pages need article detection and metadata.
+        cmd = [npx, "-y", DEFUDDLE, "parse", str(html_path), "--markdown", "--json"]
+    else:
+        html_path.with_name("wechat.cjs").write_text(WECHAT_RENDERER, encoding="utf-8")
+        cmd = [npx, "-y", "--prefer-offline", "--package=" + DEFUDDLE, "node", "wechat.cjs"]
+    r = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=300, env=env,
+                       cwd=None if as_json else html_path.parent)
     if r.returncode != 0:
         err = r.stderr.decode("utf-8", "replace")
         if "Error: No content could be extracted from" in err:
@@ -806,6 +834,120 @@ class PageParser(HTMLParser):
             out += [self.page[pos:start], f"<p>{token}</p>" if display else token]
             pos = end
         return "".join(out) + self.page[pos:], saved
+
+
+def conversion_error(detail: str) -> Fail:
+    return Fail(1, {"ok": False, "status": "convert_failed", "detail": detail})
+
+
+class WechatContent(PageParser):
+    """Slice the one complete body before protecting formulas or parsing page furniture."""
+    hidden = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)", re.I)
+
+    def __init__(self, page):
+        self.root = self.skip = None
+        self.parts = []
+        super().__init__(page)
+        if self.root or self.skip or not self.parts:
+            raise conversion_error("missing or unclosed #js_content or hidden element")
+        self.content = "".join(self.parts)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if attrs.get("id") == "js_content":
+            if self.root or self.parts:
+                raise conversion_error("duplicate #js_content")
+            # WeChat initially hides the entire container until its JS runs.
+            self.root, self.depth = tag, 1
+            self.start = self.position() + len(self.get_starttag_text())
+        elif self.root:
+            self.depth += tag == self.root
+            if self.skip:
+                self.skip_depth += tag == self.skip
+            elif (tag in ("script", "style", "template", "noscript", "iframe") or "hidden" in attrs
+                  # WeChat sometimes appends empty editor slots immediately after a real image.
+                  or (tag == "img" and attrs == {"class": "rich_pages wxw-img"})
+                  or self.hidden.search(attrs.get("style") or "")):
+                self.parts.append(self.page[self.start:self.position()])
+                if tag in VOID_TAGS or tag in ("br", "hr", "wbr"):
+                    self.start = self.position() + len(self.get_starttag_text())
+                else:
+                    self.skip, self.skip_depth = tag, 1
+
+    def handle_endtag(self, tag):
+        if tag == self.skip:
+            self.skip_depth -= 1
+            if not self.skip_depth:
+                self.skip = None
+                self.start = self.page.index(">", self.position()) + 1
+        if tag == self.root:
+            self.depth -= 1
+            if not self.depth:
+                self.parts.append(self.page[self.start:self.position()])
+                self.root = None
+
+
+class WechatInventory(PageParser):
+    """Record text runs and image positions in one sequence, after the lossless math/code swaps."""
+
+    def __init__(self, page):
+        self.runs = [[]]
+        super().__init__(page)
+        self.markup, self.images = self.hide("WXIMAGE")
+
+    def handle_data(self, data):
+        if data.strip():
+            self.runs[-1].append(data)
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "img":
+            return
+        attrs = dict(attrs)
+        src = (attrs.get("data-src") or attrs.get("src") or "").strip()
+        index = len(self.found)
+        if not re.fullmatch(r"https?://[^\s\\<>]+", src):
+            raise conversion_error(f"#js_content image {index + 1} missing or invalid URL")
+        alt = re.sub(r"([\\\[\]])", r"\\\1", " ".join((attrs.get("alt") or "").split()))
+        src = src.replace("(", "%28").replace(")", "%29")
+        title = " ".join((attrs.get("title") or "").split())
+        if title:
+            title = ' "' + re.sub(r'([\\"])', r"\\\1", title) + '"'
+        start = self.position()
+        self.found.append((start, start + len(self.get_starttag_text()), f"![{alt}]({src}{title})", False))
+        self.runs.append([])
+
+    def restore(self, md: str) -> str:
+        # A real inline <img> can cause standardization to drop the rest of its paragraph.
+        # Keep the original URLs (even duplicates) out of the converter altogether.
+        if not self.images:
+            return md
+        tokens = re.compile("|".join(self.images))
+        actual = tokens.findall(md)
+        for i, (token, (image, _)) in enumerate(self.images.items(), 1):
+            if i > len(actual) or actual[i - 1] != token:
+                raise conversion_error(f"#js_content image {i} lost or out of order: {image[:120]}")
+        if len(actual) != len(self.images):
+            raise conversion_error("#js_content duplicate image")
+        return tokens.sub(lambda m: self.images[m.group()][0], md)
+
+    def verify(self, md: str) -> None:
+        # Link destinations are not visible text. Undo Markdown escapes and compare
+        # each source run in order, consuming repeated words separately.
+        sections = re.split("|".join(self.images), md) if self.images else [md]
+        for i, (runs, section) in enumerate(zip(self.runs, sections)):
+            # Inline diagrams survive as SVG. Compare their labels, not XML attributes.
+            section = re.sub(r"<svg\b.*?</svg>", lambda m: html.unescape(re.sub(r"<[^>]*>", "", m[0])),
+                             section, flags=re.I | re.S)
+            text = re.sub(r"(?<!\\)\]\((?:\\.|[^)\\\n])*\)", "]", section)
+            text = re.sub(r"\\(_|[^\w\s])", r"\1", text)
+            text = "".join(text.split())
+            pos = 0
+            for run in runs:
+                expected = "".join(run.split())
+                found = text.find(expected, pos)
+                if found < 0:
+                    raise conversion_error(f"#js_content lost or reordered text after {i} images: {run.strip()[:80]!r}")
+                pos = found + len(expected)
 
 
 MATHJAX_ROOT = re.compile(r"""data-mml-node\s*=\s*["']?math\b""", re.I)
@@ -1150,8 +1292,52 @@ def numbered_code(cells: list[str], caption: str) -> str | None:
     prefix = "" if f"第 {label} 行" in caption else f"原文行号 {label}\n\n"
     code = "\n".join(lines).replace("\xa0", " ")
     language = "python" if ".py " in caption or re.search(r"\b(?:def \w+\(|(?:np|pd|self)\.)", code) else ""
+    return prefix + fenced_code(code, language)
+
+
+def fenced_code(code: str, language: str) -> str:
     fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", code)), default=0))
-    return f"{prefix}{fence}{language}\n{code}\n{fence}"
+    return f"{fence}{language}\n{code}\n{fence}"
+
+
+class SnippetFinder(PageParser):
+    """Each direct code child is one line. Syntax highlighting spans are not line numbers."""
+    lines = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "pre" and "code-snippet__js" in (attrs.get("class") or "").split():
+            self.start = self.position()
+            self.language = attrs.get("data-lang") or ""
+            self.lines, self.line = [], None
+        elif self.lines is not None:
+            if tag == "code" and self.line is None:
+                self.line = []
+            elif tag == "br" and self.line is not None:
+                self.line.append("\n")
+            elif tag != "span" or "data-formula" in attrs:
+                self.lines = None  # Mixed content stays in the ordinary image/text inventory.
+
+    def handle_data(self, data):
+        if self.lines is not None:
+            if self.line is not None:
+                self.line.append(data)
+            elif data.strip():
+                self.lines = None
+
+    def handle_endtag(self, tag):
+        if self.lines is None:
+            return
+        if tag == "code" and self.line is not None:
+            line = "".join(self.line)
+            self.lines.append("" if line == "\n" else line)
+            self.line = None
+        elif tag == "pre":
+            if self.lines and self.line is None:
+                code = "\n".join(self.lines).replace("\xa0", " ")
+                lang = self.language if re.fullmatch(r"[\w.+-]+", self.language) else ""
+                self.found.append((self.start, self.page.index(">", self.position()) + 1, fenced_code(code, lang), True))
+            self.lines = None
 
 
 class CodeTableFinder(PageParser):
@@ -1238,6 +1424,9 @@ CONTACT = re.compile(
 )
 # Match entire known footers. A byline or a short bold paragraph alone is not a promotion.
 SIGNATURES = (
+    r"秒追ASI\n⭐ *点赞、转发、在看一键三连 *⭐(?:\n点亮星标，锁定新智元极速推送！)?",
+    r"一起“ *点 *赞” *三连 *↓",
+    r"觉得好看，请点这里(?: *↓)+",
     r"以上，既然看到这里了，.*点个赞、在看、转发三连.*"
     r"(?:\n谢谢你看我的文章，我们，下次再见。)?(?:\n(?:\\?>/ *)?作者[：:].+)?",
 
@@ -1260,12 +1449,15 @@ def trim_wechat_tail(md: str) -> str:
     """Return an exact prefix, including original line endings, for both drafts and stored notes."""
     lines = md.splitlines(keepends=True)
     end = len(lines)
-    for i in range(end - 1, -1, -1):
-        if lines[i].strip() == "知道了" and any(x.strip().startswith("微信扫一扫") for x in lines[i + 1:i + 5]):
-            end = i
-            break
     while end:
         s = lines[end - 1].strip()
+        if s.startswith("微信扫一扫"):
+            i = end - 2
+            while i >= 0 and not lines[i].strip():
+                i -= 1
+            if i >= 0 and lines[i].strip() == "知道了":
+                end = i
+                continue
         if s and s not in TRAILING_UI and not CONTACT.fullmatch(s.replace("*", "")):
             break
         end -= 1
@@ -1294,18 +1486,8 @@ def trim_wechat_tail(md: str) -> str:
 
 
 def trim_wechat(md: str) -> str:
-    lines = md.replace("\r\n", "\n").split("\n")
-    # head: account-name line + "在小说阅读器读本章 / 去阅读" reader banner
-    for i, ln in enumerate(lines[:12]):
-        if ln.strip() == "在小说阅读器读本章":
-            end = i
-            for j in range(i + 1, min(i + 5, len(lines))):
-                if lines[j].strip() == "去阅读":
-                    end = j
-                    break
-            lines = lines[end + 1:]
-            break
-    return re.sub(r"\n{3,}", "\n\n", trim_wechat_tail("\n".join(lines))).strip()
+    # The reader banner is outside #js_content. A mention inside is the author's text.
+    return re.sub(r"\n{3,}", "\n\n", trim_wechat_tail(md.replace("\r\n", "\n"))).strip()
 
 
 def process(res: dict, url: str) -> dict:
@@ -1324,16 +1506,28 @@ def process(res: dict, url: str) -> dict:
             meta["title"], body = short_markdown(page)
         elif kind == "article":
             meta = wechat_meta(page, url)
-            hidden, blocks = hide_code_tables(page)
+            hidden, blocks = hide_code_tables(WechatContent(page).content)
+            snippets = {}
+            if "code-snippet__js" in hidden:
+                hidden, snippets = SnippetFinder(hidden).hide("SNIPPET")
             hidden, formulas = hide_formulas(hidden)
             if MATHJAX_ROOT.search(hidden) and FormulaFinder(hidden).found:
                 raise Fail(1, {"ok": False, "status": "convert_failed", "detail": "unprotected MathJax SVG"})
             hidden, fractions = hide_fractions(hidden)
-            html_path.write_text(hidden, encoding="utf-8")
-            md = restore_fractions(defuddle(html_path), fractions)
+            inventory = WechatInventory(hidden)
+            # The draft already owns the top heading. Defuddle drops a leading h1 as a page title.
+            markup = re.sub(r"<(/?)h1\b", r"<\1h2", inventory.markup, flags=re.I)
+            # Standardization strips the joiner in multi-codepoint emoji.
+            joiner = "WXJOIN" + uuid.uuid4().hex
+            markup = markup.replace("\u200d", joiner)
+            html_path.write_text(markup, encoding="utf-8")
+            converted = defuddle(html_path).replace(joiner, "\u200d")
+            md = restore_fractions(inventory.restore(converted), fractions)
             body = restore_formulas(trim_wechat(md), formulas)
             # Trimming collapses runs of blank lines, so restore verbatim code last.
             body = restore_code_tables(body, blocks)
+            body = restore_code_tables(body, snippets)
+            inventory.verify(converted)
         else:
             html_path.write_text(page, encoding="utf-8")
             data = json.loads(defuddle(html_path, as_json=True))
@@ -1346,7 +1540,7 @@ def process(res: dict, url: str) -> dict:
             meta = {"title": data.get("title") or url, "account": data.get("author") or data.get("site") or urlparse(url).netloc,
                     "byline": data.get("author") or "", "published": published, "link": url}
     chars = len(re.sub(r"!\[[^\]]*\]\([^)]*\)|\s", "", body))
-    if chars < 200 and kind != "short":
+    if (kind == "page" and chars < 200) or (kind == "article" and not body):
         out.update(kind="thin" if kind == "page" else "empty_body",
                    reason=f"{chars} chars after defuddle" + (": JS-rendered or login wall, see references/headless.md" if kind == "page" else ""))
         return out

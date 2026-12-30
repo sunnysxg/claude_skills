@@ -171,6 +171,107 @@ class WechatConversion(unittest.TestCase):
             return a.process({"html": page, "http": 200}, "https://mp.weixin.qq.com/s/x")["body"]
 
 
+class WechatBodyTests(WechatConversion):
+    url = "https://mp.weixin.qq.com/s/synthetic"
+    pictures = ('<p>左<img data-src="https://img.test/1?a=1&amp;b=2" src="about:blank" '
+                'style="line-height:32px!important">右</p>'
+                '<section class="social share related terms"><p><img style="min-height:1px" '
+                'src="https://img.test/2">第一本</p><p><img style="border-width:1px;width:30%" '
+                'data-src="https://img.test/3">第二本</p></section>'
+                '<p><img width="29" height="28" src="https://img.test/2"></p>')
+
+    def test_visible_pictures_and_captions_in_reading_order(self):
+        md = self.convert(self.pictures)
+        self.assertEqual("".join(md.split()), "正文" * 120 + "左![](https://img.test/1?a=1&b=2)右"
+                         "![](https://img.test/2)第一本![](https://img.test/3)第二本![](https://img.test/2)")
+
+    def test_image_only_article_with_empty_editor_slot(self):
+        page = ('<meta property="og:title" content="T"><div id="js_content">'
+                '<img src="https://img.test/a(1)" title="插图" alt="甲[乙]">'
+                '<img class="rich_pages wxw-img" /></div>')
+        with patch.object(a, "defuddle", side_effect=self.fake_defuddle):
+            out = a.process({"http": 200, "html": page}, self.url)
+        self.assertEqual(out["body"], r'![甲\[乙\]](https://img.test/a%281%29 "插图")')
+
+    def test_highlighted_code_keeps_whole_lines_and_blank_lines(self):
+        block = ('<pre class="code-snippet__js" data-lang="python">'
+                 '<code>输出<span>5000</span>到<span>7000</span>字</code>'
+                 '<code><br/></code><code><br/></code><code>print("&lt;```")</code></pre>')
+        md = self.convert(block + '<p>末段</p>')
+        self.assertTrue(md.endswith('````python\n输出5000到7000字\n\n\nprint("<```")\n````\n\n末段'), md)
+
+    def test_call_to_action_must_be_a_complete_suffix(self):
+        footer = "<p>秒追ASI</p><p>⭐ 点赞、转发、在看一键三连 ⭐</p>"
+        self.assertNotIn("秒追", self.convert(footer))
+        self.assertIn("秒追", self.convert(footer + "<p>作者后记</p>"))
+
+    def test_diagram_labels_match_decoded_text_only(self):
+        source = a.WechatInventory('<svg><text>&lt; 180°</text></svg>')
+        source.verify('<svg><text>&lt; 180°</text></svg>')
+        with self.assertRaises(a.Fail):
+            source.verify('<svg title="&lt; 180°"></svg>')
+
+    @unittest.skipUnless(os.environ.get("ARTICLE_INGEST_TEST_NODE") == "1", "requires cached defuddle")
+    def test_real_node_renderer_with_heading_and_scored_section(self):
+        page = ('<meta property="og:title" content="T"><div id="js_content"><h1>题记</h1>'
+                + self.pictures + '<h3>结语</h3></div><p>外部按钮</p>')
+        with patch.dict(os.environ, npm_config_offline="true"):
+            md = a.process({"http": 200, "html": page}, self.url)["body"]
+        self.assertEqual("".join(md.split()), "##题记左![](https://img.test/1?a=1&b=2)右"
+                         "![](https://img.test/2)第一本![](https://img.test/3)第二本![](https://img.test/2)###结语")
+
+    def test_body_only_including_initially_hidden_root_and_nested_divs(self):
+        page = ('<meta property="og:title" content="T"><img><div data-formula="outside">页面菜单</div>'
+                '<div id="js_content" style="visibility:hidden;opacity:0"><div>正文</div>'
+                '<div hidden><div><img>隐藏</div></div><script>不要</script><style>样式</style>'
+                '<span style="DISPLAY: none !important">隐藏</span><img hidden>'
+                '<iframe src="https://example.org"></iframe><p>末段</p></div><div>页面按钮</div>')
+        with patch.object(a, "defuddle", side_effect=self.fake_defuddle):
+            out = a.process({"http": 200, "html": page}, self.url)
+        self.assertEqual(out["body"], "正文\n\n末段")
+
+    def test_bad_boundary_or_missing_source_never_uses_page_fallback(self):
+        for markup in ('<div id="js_content">缺尾', '<div id="js_content"></div>' * 2,
+                       '<div id="js_content"><img alt="没有地址"></div>'):
+            with self.subTest(markup=markup), patch.object(a, "defuddle") as convert, self.assertRaises(a.Fail) as err:
+                a.process({"http": 200, "html": markup + 'msg_title'}, self.url)
+            self.assertEqual(err.exception.payload["status"], "convert_failed")
+            convert.assert_not_called()
+
+    def test_missing_image_paragraph_or_repeated_line_stops_ingest_before_draft(self):
+        page = ('<meta property="og:title" content="T"><div id="js_content"><p>' + "正文" * 200
+                + "</p>" + self.pictures + "<p>同一句</p><p>同一句</p></div>")
+        for pattern, detail in [(r"WXIMAGE\w+?N1E", "image 2"), ("第二本", "第二本"), ("同一句", "同一句")]:
+            def damage(path):
+                return a.re.sub(pattern, "", self.fake_defuddle(path), count=1)
+
+            with self.subTest(pattern=pattern), tempfile.TemporaryDirectory() as td, \
+                    patch.object(a, "lookup", return_value=[]), patch.object(a, "remote_os", return_value="windows"), \
+                    patch.object(a, "win_fetch_page", return_value={"http": 200, "html": page}), \
+                    patch.object(a, "defuddle", side_effect=damage), patch.object(a, "cmd_write") as write:
+                work = Path(td) / "draft"
+                with self.assertRaises(a.Fail) as err:
+                    a.cmd_ingest(argparse.Namespace(url=self.url, fetch="ssh:test", gate="local", work=str(work)))
+                self.assertEqual(err.exception.payload["status"], "convert_failed")
+                self.assertIn(detail, err.exception.payload["detail"])
+                self.assertFalse(work.exists())
+                write.assert_not_called()
+
+    def test_moving_a_caption_across_an_image_or_reordering_images_fails(self):
+        for change in (lambda s: s.replace("左", "") + "左",
+                       lambda s: s.replace("N0E", "N4E").replace("N1E", "N0E").replace("N4E", "N1E"),
+                       lambda s: s + s):
+            with self.assertRaises(a.Fail):
+                self.convert(self.pictures, lambda path: change(self.fake_defuddle(path)))
+
+    def test_quoted_ui_is_text_and_only_promotion_images_are_trimmed(self):
+        source = "<p>开头</p><p>在小说阅读器读本章</p><p>知道了</p><p>微信扫一扫</p>"
+        body = self.convert(source + self.pictures + '<p>欢迎扫码关注</p><p><img src="https://img.test/ad"></p>')
+        self.assertIn("开头\n\n在小说阅读器读本章\n\n知道了\n\n微信扫一扫", body)
+        self.assertEqual(body.count("!["), 4)
+        self.assertNotIn("关注", body)
+
+
 class WechatFormulaTests(WechatConversion):
     """data-formula nodes: SVG in the page, LaTeX in the attribute (CLAUDESKILLS-117)."""
     nested = ('<span style="cursor:pointer;" data-formula="{0}"><span data-formula="{0}">'

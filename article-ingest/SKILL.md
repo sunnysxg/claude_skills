@@ -35,9 +35,8 @@ description: >
 
 ## 2. 入库：`{PY} {SCRIPT} ingest <URL> {WIRING}`
 
-`written` / `exists` 直接汇报，不再让 agent 逐篇检查和串联正常的文字路径。脚本复用固定提取与清理
-规则，不证明原文完整或转写零误差；用户阅读发现问题后再修流程。失败时由 agent 判断修脚本还是
-临时手动处理；重复出现的可复用问题优先修脚本，不把手动补救变成常规步骤。
+`written` / `exists` 直接汇报，无需逐篇人工检查。自动核验的范围见下文，不能证明排版或转写零误差。
+失败时根据诊断修复，重复出现的问题优先修脚本。
 
 `ingest` 和默认的 `fetch` 先查分享链接，取源后发现新的文章链接或笔记 ID 再查一次。
 每次都要拿全 `_raw/` 和 `Clippings/` 的名单，核对总数、路径归属和重复项，读完新增笔记后
@@ -49,6 +48,13 @@ description: >
 公众号短帖在正文后按原顺序保留配图的微信链接。只取每项顶层的 `cdn_url`，先解 JavaScript 转义，
 再解 HTML 实体，不附带水印图或分享封面。空列表正常出稿。列表缺失、结构不完整或某项没有可用
 地址时，报 `convert_failed` 并指明 `picture_page_info_list`，不生成草稿。修好后重取原帖。
+
+公众号正文只取唯一、闭合的 `#js_content`。保留页面加载前暂时隐藏的正文根，排除内层明确隐藏的
+元素、脚本、样式、模板、内嵌框架和仅带 `class="rich_pages wxw-img"` 的空占位。图片优先取
+`data-src`，其次取 `src`，不按像素、样式、关键词或重复地址删图。转换后逐张查顺序，在每两张图
+之间及首尾按原顺序核对文字，允许空白和 Markdown 转义变化。核对后只按固定规则剪尾。
+纯图片和短正文也可出稿。普通网页仍由 defuddle 选正文。微信公众号的高亮代码按每行 `code`
+还原，保留数字、缩进和空行。
 
 公众号正文公式优先取最外层 `data-formula` 里的 LaTeX。只有 MathJax 图时，按 SVG 内的
 `data-mml-node="math"` 结构、字符和文字还原公式。行内用 `$…$`，独立成行或带
@@ -91,7 +97,8 @@ description: >
 | `ocr_ready` / `transcription_failed` / `ocr_missing` | OCR 初稿可交复核 / 单独识字失败 / 缺识字环境 | 统一入口会把页级失败交视觉补救；缺环境先安装；都不表示已入库 |
 | `review_failed` / `review_unavailable` / `review_required` | 对照失败、模型不可用，或缺有效复核 | 按 `pages` 与诊断修复，再 `resume`；不退回 OCR 原稿写库 |
 | `deleted` | 平台已删：`infringement` 侵权投诉 / `violation` 违反规定 / `unavailable` 暂时无法查看 / `deleted_by_author` 作者删除 | 直接报删和原因，**不重试** |
-| `unfetchable` | `verify` 各条出网都撞验证页；`network` 连不上；`thin` 非公众号页面转不出字或几乎没字，或被重定向到登录页（`detail` 写明最终地址）；`blocked` 403；`gone` 404；`empty_body` 正文页却没字；`unknown` 未识别页面 | 报「抓不到 + reason + `detail`」，见下 |
+| `convert_failed` | 正文边界异常、图片地址不可用、图文缺失或乱序、公式或代码恢复失败等 | 看 `detail` 中的图片序号、文字片段或结构错误，修复后重取，不写残稿 |
+| `unfetchable` | `verify` 各条出网都撞验证页；`network` 连不上；`thin` 非公众号页面转不出字或几乎没字，或被重定向到登录页（`detail` 写明最终地址）；`blocked` 403；`gone` 404；`empty_body` 正文清理后为空；`unknown` 未识别页面 | 报「抓不到 + reason + `detail`」，见下 |
 
 抓不到时**不拿近似结果顶替**（搜索摘要、别处转载、模型记忆都不行），也**不改用 Exa、Jina
 Reader 之类第三方抓取服务**（为什么见 `docs/decisions.md`「抓文章不依赖第三方抓取服务」）。

@@ -98,13 +98,14 @@ description: >
 | `review_failed` / `review_unavailable` / `review_required` | 对照失败、模型不可用，或缺有效复核 | 按 `pages` 与诊断修复，再 `resume`；不退回 OCR 原稿写库 |
 | `deleted` | 平台已删：`infringement` 侵权投诉 / `violation` 违反规定 / `unavailable` 暂时无法查看 / `deleted_by_author` 作者删除 | 直接报删和原因，**不重试** |
 | `convert_failed` | 正文边界异常、图片地址不可用、图文缺失或乱序、公式或代码恢复失败等 | 看 `detail` 中的图片序号、文字片段或结构错误，修复后重取，不写残稿 |
-| `unfetchable` | `verify` 各条出网都撞验证页；`network` 连不上；`thin` 非公众号页面转不出字或几乎没字，或被重定向到登录页（`detail` 写明最终地址）；`blocked` 403；`gone` 404；`empty_body` 正文清理后为空；`unknown` 未识别页面 | 报「抓不到 + reason + `detail`」，见下 |
+| `unfetchable` | `verify` 撞验证页；`network` 连不上；`thin` 非公众号页面转不出字或几乎没字，或被重定向到登录页（`detail` 写明最终地址）；`blocked` 401 或 403；`gone` 404 或 410；`empty_body` 正文清理后为空；`unknown` 未识别页面 | 报「抓不到 + reason + `detail`」，见下 |
 
 抓不到时**不拿近似结果顶替**（搜索摘要、别处转载、模型记忆都不行），也**不改用 Exa、Jina
 Reader 之类第三方抓取服务**（为什么见 `docs/decisions.md`「抓文章不依赖第三方抓取服务」）。
-`verify` 已经走完「等 60 秒重试一次 → 换下一条出网」；`thin` 也已换过全部出网，`attempts` 逐条留着
-各自的原因，写明「重定向到登录页」的直接报要登录才能看。`thin` 是 JS 渲染或要登录的站（知乎、掘金
-这类），按 [references/headless.md](references/headless.md) 的路线另说，不在这条主路里硬试。
+遇到 `verify` 默认等 60 秒重试一次，仍撞验证页再换出网。最终报 `verify` 不代表每条出网都撞验证页。
+报 `thin` 时已试完全部出网。各次原因见 `attempts`，写明「重定向到登录页」的直接报要登录才能看。
+`thin` 常见于靠 JS 渲染或要登录的站（知乎、掘金这类），按 [references/headless.md](references/headless.md)
+的路线另说，不在这条主路里硬试。
 
 `kind` 是 `article`（正文页）、`short`（公众号短内容，正文在页面数据里）、`page`（普通网页）或
 `xhs`（小红书笔记）。
@@ -132,8 +133,9 @@ Reader 之类第三方抓取服务**（为什么见 `docs/decisions.md`「抓文
 
 `login_required` / `source_unavailable` 表示没拿到原帖数据或有效笔记身份，换完配置的出网仍失败就
 报告缺有效分享链接或登录态；不当成删除。`unsupported_content` 表示视频，不在本技能范围。
-重新抓取用新工作目录（同一分钟默认目录撞上时指定 `--work`）；已有目录报 `work_in_use`，沿原目录
-继续处理即可。发布日期缺失时 `date` 是采集日，并显式记录 `published: null` 与日期依据，不冒充发布日期。
+重新抓取用新工作目录（同一分钟默认目录撞上时指定 `--work`）。图片分支在目录已有 `source.json` 或
+`meta.json` 时才报 `work_in_use`，续做用 `resume`。文字分支会重写同名草稿。
+发布日期缺失时 `date` 是采集日，并显式记录 `published: null` 与日期依据，不冒充发布日期。
 
 ## 3. 按需看草稿（异常处理）
 

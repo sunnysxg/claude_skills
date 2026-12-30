@@ -5,8 +5,8 @@
 
 ## 工作树
 
-要改仓库代码或工程文档的卡，认领后先进独立 worktree／分支再动文件（并行纪律与生命周期见 git-workflow
-skill 的 git.md），并登记进卡片：`issue update --worktree-path PATH --worktree-branch BRANCH`
+要改仓库代码或工程文档的卡，认领后按项目规则先进独立 worktree／分支再动文件，并登记进卡片：
+`taskctl issue update <本卡号> --worktree-path PATH --worktree-branch BRANCH`
 （只有分支时用 `--git-branch`）。卡已绑定的，仓库改动只在里面做；普通材料按 SKILL.md「材料交付」。
 
 - 自己开的树目录名 = 卡号原样 + 随机后缀（`TODOHUB-38-a1b2c3`），不用默认随机名——名字要能一眼
@@ -26,8 +26,8 @@ skill 的 git.md），并登记进卡片：`issue update --worktree-path PATH --
 3. **提交并合回主干**：有仓库改动才 commit；只有汇报、评论或 artifacts 网页时按
    SKILL.md「材料交付」处理（todo_hub 自己的卡要做原理留档页的，
    页随改动同笔，见 notes-page.md）。**看板只发布它自己起的轮次**，人手会话的提交
-   没有人替你合并、上线：合并、推送和收树按项目规则与 git-workflow skill 的 git.md 做，要授权的先
-   问。没合进主干时，汇报的「结果」直说还没上线，「正文」写明提交停在哪条分支。
+   没有人替你合并、上线。合并、推送和收树按项目规则做，要授权的先问。
+   没合进主干时，汇报的「结果」直说还没上线，「正文」写明提交停在哪条分支。
 4. **交汇报**：见 SKILL.md「交汇报」。
 5. **挪 `in_review`**：重读卡片带 `version` 挪。这一步只换列，不会触发上线。向父卡交付的子卡也这样挪：
    看板没有替它发布过，认不出成果是否上线，会叫醒父卡来核对，由父卡移到「完成」。

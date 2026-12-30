@@ -28,9 +28,8 @@ Windows Computer Use 使用活动桌面，任务执行期间要保持机器解�
 
 ## 2. 单一事实源和安装目标
 
-中央仓库固定 clone 到 `~/.claude/skills`：
-
-- Claude Code 与 OpenCode 直接读取该目录。
+- Claude Code 与 OpenCode 从 `~/.claude/skills` 读取技能。[Windows 快照部署](#windows-只读版本快照部署)
+  时该入口联接到只读版本，源码另放；直接使用源码时可在该入口克隆仓库。
 - Cursor 安装根为 `~/.cursor/skills`（Windows junction / Linux symlink）。
 - Codex 官方用户级 skill 根为 `~/.agents/skills`（Windows junction / Linux symlink）。
 - Antigravity（App / CLI / IDE）使用官方发现清单 `~/.gemini/config/skills.json`：实测
@@ -49,7 +48,7 @@ Windows Computer Use 使用活动桌面，任务执行期间要保持机器解�
 `~/.agents/skills`。截至 2026-08-11，Codex 官方文档也只推荐 `.agents/skills`；本仓库只声明
 这一项 Codex skill 目标。
 
-Windows 使用目录联接（junction），Linux 使用符号链接。不要链接整个客户端 skills 根；
+Cursor 和 Codex 在 Windows 使用目录联接（junction），在 Linux 使用符号链接。不要链接它们的整个 skills 根；
 逐 skill 链接才能保留客户端自带或机器专属目录。
 
 `skills.manifest.json` 是安装集合的唯一清单。它显式声明 canonical skill、兼容别名、目标
@@ -71,8 +70,7 @@ GitHub 远端统一走 HTTPS + Git Credential Manager（失败单元小可自愈
 `session-search` 直接读四家客户端的原始记录，不建索引、不写归档。各家位置、哪些内容算「说出口的话」和
 续聊方式都写在 [脚本](../session-search/scripts/session_search.py)里，跨机器的做法见 §7。
 
-`taskboard/SKILL.md` 与同目录的 references 是任务面板技能的共享正文。Claude Code 从源仓直接读，
-Cursor、Codex 和 Antigravity 按 manifest 在 Windows / Linux 上引用同一目录。跨仓家族的运行规则随
+`taskboard/SKILL.md` 与同目录的 references 是任务面板技能的共享正文。四端通过上述入口引用同一份内容。跨仓家族的运行规则随
 todo_hub 的派发和投递指令更新，技能正文提供[建卡入口](../taskboard/SKILL.md#建卡)和
 [旧卡补挂与交接指引](../taskboard/references/fork-cli.md#旧卡补挂与交接)。子卡停住和家族收口的
 完整判据见 todo_hub `docs/agent/saga.md`「家族」，[回执参考](../taskboard/references/fork-cli.md#子卡停住)
@@ -133,8 +131,7 @@ Copy-Item sync.local.example.json ~/.claude/skills-runtime/sync.local.json
   声明未在 manifest 定义的 `targets` 或不支持的 `platforms`，一律直接报错退出，不静默跳过或覆盖。
 
 同步器先按当前平台过滤 manifest 与 `local_skills`，再应用本机 override。若未来为某个 canonical skill 临时
-增加 alias，关闭 canonical 时 alias 也同时停止管理。同步器没有 prune 行为，所以不会删除
-此前已存在的链接。
+增加 alias，关闭 canonical 时 alias 也同时停止管理。禁用不会删除旧链接，显式退役的清理范围见下方 `retired_skills`。
 
 先预览，再同步，再检查：
 
@@ -144,7 +141,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync_skills.ps1 -Com
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync_skills.ps1 -Command Doctor
 ```
 
-默认处理 Cursor、Codex 与 Antigravity；`-Client` 只能选择 manifest 当前声明的客户端。
+Windows 和 Linux 默认处理 Cursor、Codex 与 Antigravity。同步规则时，若有指向 Claude 的有效
+[本机私有规则](#本机私有规则)，Claude 也加入默认和可选客户端。可用 `-Client` 或 `--client` 指定范围。
 
 ### 本机私有规则
 
@@ -315,7 +313,7 @@ bash scripts/sync_skills.sh sync
 bash scripts/sync_skills.sh doctor
 ```
 
-依赖 Bash、`jq` 与 GNU `realpath`。默认处理 Cursor、Codex 与 Antigravity；可以用
+依赖 Bash、`jq` 与 GNU `realpath`。客户端选择与 [Windows](#3-windows-使用方法) 相同，可以用
 `--client cursor` 等参数缩小客户端范围，用 `--scope skills` / `--scope rules` 缩小操作
 类型。`local_skills` 声明读取、冲突校验（重名、缺 `SKILL.md`、非法 `targets`/`platforms`）
 与快照态感知均与 Windows 对称。安全语义与 Windows 一致：
@@ -422,8 +420,8 @@ commit/merge 协调。Handoff 可以在 Local、worktree 和匹配的 SSH host �
 
 | 场景 | 期望 | 本切片 |
 |---|---|---|
-| 两台 Windows 首次 `-DryRun` | 只报告将创建的 junction，不改磁盘 | 已实现 |
-| 两台 Windows 正式 Sync 后 Doctor | 每个声明 skill 指向中央仓库，重复运行幂等 | 已实现 |
+| 两台 Windows 首次 `-DryRun` | 预览技能链接、Antigravity 清单与规则变更，不改磁盘 | 已实现 |
+| 两台 Windows 正式 Sync 后 Doctor | 启用的技能指向当前快照或所选源码，重复运行幂等 | 已实现 |
 | 客户端已有真实目录 | 报冲突并保留原目录 | 已实现 |
 | 现有错误 junction | 默认报冲突；`-RepairLinks` 才替换 | 已实现 |
 | `mmdexplain` 别名退役 | manifest 只保留 canonical；旧链接不由 prune 自动删除 | vmcc 与 `1ljnof8iufvprec` 已清理；其他曾安装机器待各自清理 |

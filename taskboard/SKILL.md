@@ -8,8 +8,8 @@ description: SeraCC 与无影待办看板：查历史卡、判断建卡落点、
 待办的事实源是卡片所属的看板。默认 `taskctl` 连本机（todo_hub 仓 `dashi-taskboard/` 里的 dashi fork）。
 有卡号就直接用 `taskctl issue get <卡号>` 读正文、`taskctl comment list <卡号>` 读评论。卡在另一块看板时，这两条命令会自动转过去读并标明来源。
 在 SeraCC 或无影新建卡、查历史卡前，先读[跨看板路由](references/cross-board.md)。按派发须知操作已有卡时，使用须知指定的看板。
-`taskctl` 输出 JSON，默认只回用得上的字段，直接读，不接管道裁剪；读卡、搜卡、列卡要全部内容加 `--full`。
-改卡、发评论只回一行回执，带新的 `version`。读评论默认是纯文本读物，要结构带 `--json`。卡片编号以看板或 prompt 给出的为准，不猜、不派生、不改写前缀——编号错了会把工作记到别人的卡上。
+`taskctl` 读卡、搜卡、列卡默认只回用得上的 JSON 字段，直接读，不接管道裁剪；要全部内容加 `--full`。
+改卡、发评论只回一行回执，带新的 `version`。读评论和 `consult` 默认输出纯文本，要结构带 `--json`。卡片编号以看板或 prompt 给出的为准，不猜、不派生、不改写前缀——编号错了会把工作记到别人的卡上。
 
 **判成功要看 `error` 字段或退出码，不能只看输出能否解析**：用法错误、版本冲突返回的同样是合法
 JSON，`JSON.parse` 成功不代表写进去了。
@@ -40,17 +40,17 @@ JSON，`JSON.parse` 成功不代表写进去了。
 
 ## 调用方式
 
-`taskctl <子命令>`，已在 PATH。找不到 = 该机没跑过 `board.ps1 install`，降级用显式路径，**写正斜杠**：
+`taskctl <子命令>`。PATH 找不到时，在 PowerShell 用显式路径，**写正斜杠**：
 
 ```
-node C:/Users/sarah/.taskboard/app/dashi-taskboard/cli/taskctl.mjs <子命令>
+node (Resolve-Path ~/.taskboard/app/dashi-taskboard/cli/taskctl.mjs).Path <子命令>
 ```
 
 exit code 3 = 看板服务没在跑。跑一次幂等拉起再重试，**不要自己 `npm start`**——那是拿开发代码
 配空数据库冒充生产：
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File C:/Users/sarah/Projects/todo_hub/scripts/board.ps1 ensure
+powershell -NoProfile -ExecutionPolicy Bypass -File (Resolve-Path ~/Projects/todo_hub/scripts/board.ps1).Path ensure
 ```
 
 - 命令、参数与取值现查 `taskctl help` / `taskctl help <资源> [动作]`（从 taskctl 解析表生成，
@@ -76,10 +76,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:/Users/sarah/Projects/todo
   `init.conversation_id`。**不要从 brain 目录的修改时间猜会话编号。**
 - Antigravity 的「查看对话」提供终端命令 `agy --conversation <UUID>`，按原编号续聊。
   Windows 上找不到 `agy` 时，用 `LOCALAPPDATA` 下的 `agy/bin/agy.exe` 执行同一命令。
-- 其他环境取不到会话编号时显式传 `--thread-id <当前会话 UUID>`；连 UUID 都没有就用
-  `claude-YYYYMMDDHHMM` 一次性 id，同一会话从一而终。
+- 没有环境身份时，同时传 `--agent <写入方>` 和 `--thread-id <当前会话 UUID>`。只给编号时，看板
+  须能查到该会话的归属。连 UUID 都没有就用 `claude-YYYYMMDDHHMM` 一次性 id，同一会话从一而终。
 - 写入方标识 `--agent codex|claude|cursor|antigravity` 决定看板署名和会话入口，自动识别规则见
   `taskctl help` 的全局选项——**Cursor IDE 的聊天窗口必须显式带 `--agent cursor`**，别记成 claude。
+  `consult` 的 `--agent` 指咨询对象，发起者身份用 `--caller-agent`，见 `taskctl help consult`。
 
 ## 分区：每一列装什么
 

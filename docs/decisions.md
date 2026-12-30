@@ -74,7 +74,7 @@ blocked 卡的自动解锁全归派发器，skill 只留 backlog 半句〉取代
 
 ## 2026-09-01 blocked 卡的自动解锁全归派发器，skill 只留 backlog 半句
 
-状态：现行
+状态：部分现行。检查旧卡时不手动解锁的纪律保留。依赖结清自动解锁的前提已被 TODOHUB-679 取代，业务阻塞须处理后显式移回 `todo`。
 
 在「TODOHUB-90 起派发器每轮无条件扫描全部 blocked 卡自动解锁，TODOHUB-155 又给失败隔离的 blocked 卡加了持久标记让扫描跳过它（否则整轮从零重派、同样失败同样被拽回，TODOHUB-126 实撞烧掉 $34 / 1h45m），而这个标记是服务端内部字段、不进 API 载荷」的场景下，面对「skill 仍指示 agent 手动把解锁的 blocked 卡挪回 todo，agent 看不见隔离标记，照做就绕开刚补上的护栏、重启同一个烧钱循环」的顾虑，选「删掉 skill 里手动挪 `blocked` 的指示，只保留『blocker 已清却停在 `backlog` 的只评论不挪』，并明写 `blocked` 一律不碰及其原因；同时把这半句从纪律 7（开发卡完成收尾）挪进纪律 6（交付），两种目的地都会走到」，否「把隔离状态暴露进任务载荷、skill 改成『除失败隔离外』」「原样保留、只在 skill 里加一句提醒」，以达「同一件事只由一处执行，agent 不再并行维护一份看不全信息的人肉版本」，接受「派发器不跑的机器上没有自动解锁——但那种机器上也没有自动派发、没有失败隔离，问题不成立」。
 
@@ -139,7 +139,7 @@ blocked 卡的自动解锁全归派发器，skill 只留 backlog 半句〉取代
 
 ## 2026-09-17 taskboard SKILL.md 不教 agent 只读部分评论，命令只留在 fork-cli.md
 
-状态：现行
+状态：部分现行。正文不教只读部分评论的取舍保留，命令说明位置已被〈2026-09-23 taskboard skill 的命令参考与分区判据改由 taskctl help 出正文〉取代。
 
 在「TODOHUB-374 给 taskctl 加了 `comment list --last N` 与 `comment get <评论 id>`，CLAUDESKILLS-43 随即在 SKILL.md 核心纪律 1 和 fork-cli.md 里写了『只需要最近几条时用它、接手开工前仍读全』」的场景下，面对「教它的规则正文在派发指令、CLAUDE.md、skill 各写一份，加起来未必比省下的评论 token 少，且是低信息量的噪声」的顾虑，选「SKILL.md 正文不提这两条命令；fork-cli.md 保留命令与选项说明，但不写劝用句」，否「SKILL.md 继续教、只收窄成『查别的卡用 --last、本卡读全』」「连 fork-cli.md 的命令说明一起删掉」，以达「每次触发 skill 都要读的正文不背这条规则」，接受「agent 不主动知道这两条命令，要用时从 fork-cli.md 查」。
 
@@ -162,7 +162,7 @@ blocked 卡的自动解锁全归派发器，skill 只留 backlog 半句〉取代
 
 ## 2026-09-19 taskboard skill 按轮次拆成路由 + references，自动轮规矩只认派发须知
 
-状态：现行
+状态：部分现行。按轮次路由和自动轮照须知做的原则保留。旧分册清单已由 CLAUDESKILLS-49、CLAUDESKILLS-112 和〈2026-12-24 taskboard 技能不再镜像看板的汇报格式〉取代。
 
 在「`taskboard/SKILL.md` 长到 348 行、每轮都整份读，大半只对某一类轮次有用；CLAUDESKILLS-42 里 skill 写『挪 in_review』、派发须知写『不要挪』，两句同进一个会话」的场景下，面对「互不相干的轮次规矩摊在一个文件里，既占注意力又互相打架」的顾虑，选「方案 C：SKILL.md 只留每轮都用的内容和一张按 prompt 原文判定的路由表；人手交付、交付评论、讨论卡交回、完成收尾、原理留档页、自动轮补充各进一份 reference（一层深）；自动工作轮与预调研轮的规矩以须知原文为唯一源，skill 只写『照须知做』，须知缺的只在 reference 留一份并建卡提议补进须知」，否「最小修：只删和须知重复的段落、不拆文件」「只按轮次拆、skill 仍复述须知里的规矩」「原理留档页迁进 todo_hub 的 `docs/agent/`」，以达「每轮只读自己用得上的规矩，一条规矩只住一处」，接受「人手派会话若没按路由表去读 reference 会漏掉交付评论模板；须知补全前，自动轮仍要读一份 reference」。
 
@@ -175,7 +175,7 @@ blocked 卡的自动解锁全归派发器，skill 只留 backlog 半句〉取代
 
 ## 2026-09-23 taskboard skill 的命令参考与分区判据改由 taskctl help 出正文
 
-状态：现行
+状态：部分现行。仅「不删 cli.md」已被〈2026-12-25 taskboard skill 不再带上游的 cli.md〉取代。
 
 在「`references/fork-cli.md` 手抄本 fork 的命令与参数、SKILL.md 手抄分区判据表，看板每改一次命令或语义就要 Sarah 审一张 skill 对齐卡（claude_skills 55 张卡里 22 张是这类），落后时 agent 照旧文本犯错（CLAUDESKILLS-42、-51）；TODOHUB-492 已让 `taskctl help` / `help <资源> [动作]` / `help statuses` 从解析表和状态语义模块现生成、快层钉住」的场景下，面对「同一份语义在两个仓各写一遍、没有机制在 skill 漂移时报红」的顾虑，选「fork-cli.md 缩成指向 help 的一页，只留 help 打印不了的三句（cli.md 冲突以 help 为准、help 不对改 todo_hub、派发器实现细节的事实源）；SKILL.md 分区表换成 `taskctl help statuses` 加一段『球在谁手上』的 agent 视角读法；其余指向 fork-cli.md 的指针改指对应的 help 子命令」，否「删掉 fork-cli.md 整份文件」「连 `references/cli.md`（上游原文）一起删」「SKILL.md 保留分区表、只加测试或脚本比对」，以达「看板改命令或语义时只改 todo_hub 一处，skill 不再开对齐卡」，接受「agent 要多跑一条 help 才看得到判据和参数；离线（看板服务没跑）时 help 仍能跑，但 taskctl 本身不在 PATH 的机器上要走 SKILL.md 给的显式路径」。
 

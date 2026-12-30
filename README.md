@@ -30,7 +30,8 @@
 
 ## 部署
 
-- 仓库 clone 到 `~/.claude/skills`（Claude Code 直接读取，OpenCode 也扫描该目录）。
+- Claude Code 和 OpenCode 从 `~/.claude/skills` 读取技能。Windows 用下方快照部署时，把源码克隆到别处，
+  留出该路径供发布脚本创建目录联接。直接使用源码时才把仓库克隆到这里。
 - 安装集合由 [skills.manifest.json](skills.manifest.json) 声明，包括每个 skill 的目标客户端与
   支持平台；同步器不再扫描所有目录猜测 skill。
 - `sync.local.json` 是可选且不入 Git 的 machine override，推荐放仓外

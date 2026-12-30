@@ -17,7 +17,7 @@ help 从 taskctl 的解析表与 todo_hub `dashi-taskboard/shared/` 的语义模
   是批注，没有 `text` 字段。用户写的评论 agent 改不了也删不了：服务端 403
   `COMMENT_EDIT_AGENT_FORBIDDEN`，要补充就另发一条评论。
 - **回哪些字段看 help 的「输出字段」。** 读卡、搜卡、列卡、派发总览默认只回用得上的，全部内容加
-  `--full`；`issue list` 一批 50 张，还有剩时 `next` 写着怎么取；改卡、发评论只回回执。
+  `--full`。`issue list` 默认一批 50 张，有剩时看 `next`；加 `--full` 且未给 `--limit` 会一次返回全部匹配卡。
 - **正文里嵌图**：先 `attachment upload`，再写 `![说明](api/attachments/<附件 id>/content)`。
 - **help 与看板实际行为对不上，改的是 todo_hub**（解析表旁的 `dashi-taskboard/cli/taskctl-help.mjs`
   或语义模块），不在本 skill 补写、也不开 claude_skills 对齐卡。这是维护分工，不是命令语义，

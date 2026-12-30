@@ -425,13 +425,7 @@ def run_curl(cmd: list[str], url: str) -> dict:
 
 
 def attempt_local(url: str) -> dict:
-    res = run_curl(curl_args(url), url)
-    try:
-        return process(res, url)
-    except Fail as e:
-        if e.payload.get("status") == "convert_failed" and MATHJAX_ROOT.search(res["html"]):
-            e.payload["mathjax"] = True
-        raise
+    return process(run_curl(curl_args(url), url), url)
 
 
 def win_fetch_page(alias: str, url: str) -> dict:
@@ -530,7 +524,7 @@ def attempt(spec: str, url: str) -> dict:
         return {"via": spec, "kind": "network", "reason": f"ssh {alias} unreachable"}
     if kind == "posix":
         res = proxy_call(alias, {"op": "attempt", "url": url}, timeout=400)
-        if res.get("status") == "convert_failed" and res.get("mathjax"):
+        if res.get("status") == "convert_failed":
             raise Fail(1, {"via": spec, **res})
         if "kind" not in res:
             res = {"kind": "network", "reason": f"{res.get('status')}: {res.get('detail', '')}"}
@@ -680,13 +674,80 @@ def wechat_meta(page: str, url: str) -> dict:
     }
 
 
+# WeChat emits JS data literals, including trailing commas and numeric fields like '1280' * 1.
+# Consume tokens at the current position only: skipping unknown syntax could drop an entire item.
+PICTURE_TOKEN = re.compile(
+    r"""\s*((?:'(?:[^'\\\r\n]|\\.)*'|"(?:[^"\\\r\n]|\\.)*")(?P<cast>\s*\*\s*1\b)?|"""
+    r"""[a-zA-Z_$][\w$]*|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\]:,])""")
+PICTURE_END = re.compile(r"\s*(?:[,}]|$)")
+
+
+def short_images(page: str) -> list[str]:
+    fields = list(re.finditer(r"""(?:\bpicture_page_info_list|["']picture_page_info_list["'])\s*:""", page))
+    if len(fields) != 1:
+        raise Fail(1, {"ok": False, "status": "convert_failed",
+                       "detail": f"expected one picture_page_info_list, found {len(fields)}"})
+    pos = fields[0].end()
+
+    def take() -> str:
+        nonlocal pos
+        token = PICTURE_TOKEN.match(page, pos)
+        if not token:
+            raise ValueError(f"unexpected token or end at offset {pos}")
+        pos = token.end()
+        return "null" if token["cast"] else token[1]  # only string values can be URLs
+
+    def value(token: str):
+        if token in ("[", "{"):
+            array = token == "["
+            close = "]" if array else "}"
+            items = [] if array else {}
+            token = take()
+            while token != close:
+                if array:
+                    items.append(value(token))
+                else:
+                    key = js_unescape(token[1:-1]) if token[0] in "'\"" else token
+                    if not re.fullmatch(r"[\w$]+", key) or take() != ":" or key in items:
+                        raise ValueError(f"invalid or duplicate field at offset {pos}")
+                    items[key] = value(take())
+                token = take()
+                if token == close:
+                    break
+                if token != ",":
+                    raise ValueError(f"expected comma or {close} at offset {pos}")
+                token = take()
+            return items
+        if token[0] in "'\"":
+            return js_unescape(token[1:-1])
+        if token in ("true", "false", "null") or token[0] in "-0123456789":
+            return None
+        raise ValueError(f"unexpected value at offset {pos}")
+
+    try:
+        pictures = value(take())
+        if not isinstance(pictures, list) or not PICTURE_END.match(page, pos):
+            raise ValueError("expected a complete array")
+        urls = []
+        for i, item in enumerate(pictures, 1):
+            url = item.get("cdn_url") if isinstance(item, dict) else None
+            if not isinstance(url, str) or not url.strip():
+                raise ValueError(f"image {i} missing top-level cdn_url")
+            url = html.unescape(url)
+            if not re.fullmatch(r"https?://[^\s\\]+", url):
+                raise ValueError(f"image {i} invalid cdn_url")
+            urls.append(url)
+        return urls
+    except (ValueError, RecursionError) as e:
+        raise Fail(1, {"ok": False, "status": "convert_failed", "detail": f"picture_page_info_list: {e}"}) from e
+
+
 def short_markdown(page: str) -> tuple[str, str]:
     text = first(page, r"content_noencode:\s*'((?:[^'\\]|\\.)*)'")
-    pics = re.search(r"picture_page_info_list:\s*\[(.*?)\]\s*,\s*\w+:", page, re.S)
-    imgs = re.findall(r"cdn_url:\s*'([^']+)'", pics.group(1)) if pics else []
+    imgs = short_images(page)
     body = "\n".join(ln.rstrip() for ln in text.split("\n")).strip()
     if imgs:
-        body += "\n\n" + "\n\n".join(f"![]({html.unescape(u)})" for u in imgs)
+        body += "\n\n" + "\n\n".join(f"![]({u})" for u in imgs)
     # og:title is either the whole post or a real headline; its first line works for both.
     og = first(page, r'<meta property="og:title" content="([^"]*)"')
     title = next((ln.strip() for ln in (og or text).split("\n") if ln.strip()), "")

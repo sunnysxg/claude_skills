@@ -29,6 +29,62 @@ def page(images=2, **extra):
     return '<script>window.__INITIAL_STATE__=' + json.dumps({"note": {"noteDetailMap": {ID: {"note": note}}}})[:-1] + ',"unused":undefined}</script>'
 
 
+class WechatShortTests(unittest.TestCase):
+    url = "https://mp.weixin.qq.com/s/abcdefgh"
+    intro = r"item_show_type: '8', content_noencode: '原文\x0a第二行', "
+
+    def test_only_direct_urls_in_source_order_including_repeats(self):
+        page = self.intro + r"""picture_page_info_list: [
+            {cdn_url: 'https://img/b?wx_fmt=jpeg\x26amp;from=appmsg', width: '1280' * 1,
+             poi_info: [], wxa_info: [{title: 'it\'s ], }', cdn_url: 'https://ad'}],
+             watermark_info: {cdn_url: 'https://watermark'}, share_cover: {cdn_url: 'https://cover'}},
+            {original_info: {cdn_url: 'https://other'}, "cdn_url": "https:\/\/img/a?x=1\u0026amp;y=2"},
+            {cdn_url: 'https://img/b?wx_fmt=jpeg&amp;from=appmsg'},
+        ], next: {cdn_url: 'https://outside'}"""
+        result = a.process({"http": 200, "html": page}, self.url)
+        self.assertEqual(result["kind"], "short")
+        self.assertEqual(result["meta"]["title"], "原文")
+        b = "![](https://img/b?wx_fmt=jpeg&from=appmsg)"
+        self.assertEqual(result["body"], f"原文\n第二行\n\n{b}\n\n![](https://img/a?x=1&y=2)\n\n{b}")
+
+    def test_empty_and_single_picture(self):
+        for kind, pics, suffix in [("10", "[]", ""), ("8", "[{cdn_url:'https://img/a'}]", "\n\n![](https://img/a)")]:
+            page = self.intro.replace("'8'", repr(kind)) + "picture_page_info_list: " + pics
+            self.assertEqual(a.process({"http": 200, "html": page}, self.url)["body"], "原文\n第二行" + suffix)
+
+    def test_incomplete_list_stops_ingest_before_draft_or_write(self):
+        first = "[{cdn_url:'https://img/1', poi_info: [], wxa_info: []},"
+        for data in ("", "null", first, first + "{cdn_url:'https://img/2'}", first + "{poi_info:[}]",
+                     first + "{cdn_url:'unterminated}]", first + "{share_cover:{cdn_url:'https://cover'}}]",
+                     first + "{cdn_url:''}]", first + "{cdn_url:'https://a',cdn_url:'https://b'}]",
+                     first + ",]", first + "null]", "[] .concat(more)"):
+            page = self.intro + ("picture_page_info_list: " + data if data else "")
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as td, \
+                    patch.object(a, "lookup", return_value=[]), patch.object(a, "cmd_write") as write, \
+                    patch.object(a, "remote_os", return_value="windows"), \
+                    patch.object(a, "win_fetch_page", return_value={"http": 200, "html": page}):
+                work = Path(td) / "draft"
+                with self.assertRaises(a.Fail) as err:
+                    a.cmd_ingest(argparse.Namespace(url=self.url, fetch="ssh:test", gate="local", work=work))
+                self.assertEqual(err.exception.code, 1)
+                self.assertEqual(err.exception.payload["status"], "convert_failed")
+                self.assertIn("picture_page_info_list", err.exception.payload["detail"])
+                self.assertFalse(work.exists())
+                write.assert_not_called()
+
+    def test_proxy_preserves_picture_failure_instead_of_trying_next_route(self):
+        page = self.intro + "picture_page_info_list: [{cdn_url:'https://img/1'}, {}]"
+        with patch.object(a, "run_curl", return_value={"http": 200, "html": page}), self.assertRaises(a.Fail) as remote:
+            a.attempt_local(self.url)
+        with patch.object(a, "remote_os", return_value="posix"), \
+                patch.object(a, "proxy_call", return_value=remote.exception.payload) as proxy, \
+                self.assertRaises(a.Fail) as caught:
+            a.cmd_fetch(argparse.Namespace(url=self.url, fetch="ssh:first,ssh:next", no_lookup=True))
+        proxy.assert_called_once()
+        self.assertEqual(caught.exception.payload["status"], "convert_failed")
+        self.assertIn("image 2", caught.exception.payload["detail"])
+
+
 class WechatTailTests(unittest.TestCase):
     promo = ("以上，既然看到这里了，如果觉得不错，随手点个赞、在看、转发三连吧，"
              "如果想第一时间收到推送，也可以给我个星标⭐～")

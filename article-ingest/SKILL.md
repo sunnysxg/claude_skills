@@ -46,6 +46,10 @@ description: >
 此时没有 `work_dir`，修好链路后重跑原命令。单独查重用 `{PY} {SCRIPT} lookup <URL> --gate …`，
 只有查全且未命中才会返回 `not_found`。
 
+公众号短帖在正文后按原顺序保留配图的微信链接。只取每项顶层的 `cdn_url`，先解 JavaScript 转义，
+再解 HTML 实体，不附带水印图或分享封面。空列表正常出稿。列表缺失、结构不完整或某项没有可用
+地址时，报 `convert_failed` 并指明 `picture_page_info_list`，不生成草稿。修好后重取原帖。
+
 公众号正文公式优先取最外层 `data-formula` 里的 LaTeX。只有 MathJax 图时，按 SVG 内的
 `data-mml-node="math"` 结构、字符和文字还原公式。行内用 `$…$`，独立成行或带
 `\begin{aligned}` 的用 `$$…$$`。遇到无法还原的结构、缺字、公式丢失、重复或乱序就报

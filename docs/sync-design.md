@@ -164,6 +164,32 @@ $trial = Join-Path $tempRoot ([guid]::NewGuid().ToString("N"))
 正式发布另读本机配置中的私有源，合并公开提交不会带走被 Git 忽略的候选。发布后按相同方法
 核对私有源和实际运行入口，单看公开提交号无法判断私有代码是否生效。
 
+### 看板发布交接
+
+Windows 看板的自动发布可以接手一份已验证的私有技能补丁。只用于已有受管快照、配置在
+`<RuntimeRoot>/sync.local.json`、目标是已启用的 `<RuntimeRoot>/../local-skills/<name>` 真实目录的机器。
+普通部署和显式 `-TargetHead` 沿用当前私有源，不消费交接单。私有内容、补丁、交接单都留在本机。
+
+1. 在隔离目录对照当前快照和可编辑源。按下节 v1 合同核对**全部启用项**的完整指纹，应用补丁、
+   运行离线样本、核对新指纹，再反向应用并逐文件确认回到原版。两次都使用
+   `git -c core.autocrlf=false -c core.whitespace=cr-at-eol apply`。交接期间目标目录若有链接或
+   v1 忽略的条目会停止，以免整目录替换丢失未核验的文件。
+2. 在本机看板数据目录 `artifacts/claude-skills/claudeskills_<本卡数字>/local-skill.json` 写 UTF-8
+   无 BOM 对象。字段为 `name`、`before`、`after`（分别为发布前、发布后的 64 位小写指纹）、
+   `patchCard`（补丁所在卡数字）、`patchHash`（补丁原始字节的 SHA-256 小写摘要）、`reverse`（布尔值）、
+   `offlineTests`（已核准可离线执行的 Python unittest 用例数，无此套件填 0）。发布器只读同项目
+   `claudeskills_<patchCard>/<name>-<patchCard>.patch`，不接受命令或自选路径。
+3. 在公开提交说明尾部留一个空行，再写 `Local-Skill-Handoff: <本卡数字> <交接单原始字节的 SHA-256 小写摘要>`。
+   发布器只在看板通过 `CODEX_TASKBOARD_DEPLOY_TARGET_HEAD` 指定版本时读取当前快照以来的新提交，
+   包括合并进来的提交。一次只接一单。缺交接单、摘要不符、其他私有技能同时变化或客户端有冲突时停止。
+   `-DryRun` 只核对输入并预报目标指纹，`-SkipSync` 不可用于交接。
+4. 补丁只应用于未封存的暂存副本。已是目标指纹就跳过应用。发布器复算内容、检查补丁可逆性、
+   预演同步，切换后从入口跑 `Doctor`，复核实际指纹和指定的 `scripts/test*.py` 离线套件。
+   测试缺失、跳过或失败都会报错，恢复旧联接和客户端。通过后再校验可编辑源，替换该技能，
+   在 `<RuntimeRoot>/.previous-<name>-<随机编号>` 留下原目录。发布日志的 `[handoff]` 记录实际版本和备份位置。
+   若进程在两次目录移动之间退出，同一版本重试时会核对交接单、已切换的快照和暂存的旧目录后再继续。
+   回退私有内容需新交接单，沿用原补丁，交换前后指纹，翻转 `reverse`，核定回退版用例数。
+
 ### Windows 只读版本快照部署
 
 ```powershell

@@ -194,6 +194,7 @@ try {
     # Initialize isolated Git repository with real deploy/sync scripts and isolated manifest.
     New-Item -ItemType Directory -Path (Join-Path $tempRepo "scripts") -Force | Out-Null
     Copy-Item -LiteralPath $sourceDeployScript -Destination (Join-Path $tempRepo "scripts\deploy_skills.ps1")
+    Copy-Item -LiteralPath (Join-Path $repoScriptsDir "local_skill_handoff.ps1") -Destination (Join-Path $tempRepo "scripts")
     Copy-Item -LiteralPath $sourceSyncScript -Destination (Join-Path $tempRepo "scripts\sync_skills.ps1")
 
     $tempDeployScript = Join-Path $tempRepo "scripts\deploy_skills.ps1"
@@ -963,7 +964,7 @@ process.stdout.write(h.digest("hex"));
 
     # Edit a real local skill file under the SAME Git commit F -> triggers new immutable snapshot
     Write-Utf8 (Join-Path $vaultOpsDir "scripts\vault_ops.py") "print('vault v2')`n"
-    $expectedHash2 = Compute-ExpectedV1Hash -Skills @(
+    $bundleFiles = @(
         [PSCustomObject]@{
             Name = "vault-ops"
             Files = @{
@@ -981,6 +982,7 @@ process.stdout.write(h.digest("hex"));
             }
         }
     )
+    $expectedHash2 = Compute-ExpectedV1Hash -Skills $bundleFiles
     Assert-True ($expectedHash2 -cne $expectedHash1) "editing local skill file must change v1 hash"
 
     $res = Invoke-Script -ScriptPath $tempDeployScript -Arguments @(
@@ -1092,6 +1094,91 @@ process.stdout.write(h.digest("hex"));
         "-LocalConfigPath", $badPlatform
     )
     Assert-True ($res.ExitCode -ne 0) "local_skills with unsupported platform must fail-closed"
+
+    # Board-only handoff. The public commit has only a receipt reference.
+    Write-Host "[handoff] checking receipts, drift, client failure, retry and reverse"
+    $board = Join-Path $tempRoot "board"
+    $artifacts = Join-Path $board "artifacts\claude-skills"
+    $patch = Join-Path $artifacts "claudeskills_1\alpha-ops-1.patch"
+    $change = "diff --git a/empty.txt b/empty.txt`n--- a/empty.txt`n+++ b/empty.txt`n@@ -0,0 +1 @@`n+verified`n"
+    Write-Utf8 $patch $change
+    $original = Join-Path $alphaOpsDir "empty.txt"
+    $candidateFile = Join-Path $tempRoot "candidate.txt"
+    Write-Utf8 $candidateFile "verified`n"
+    $bundleFiles[1].Files["empty.txt"] = $candidateFile
+    $expectedHash3 = Compute-ExpectedV1Hash $bundleFiles
+    $deployArgs = @("-RuntimeRoot", $runtimeRoot, "-LinkPath", $linkPath)
+    function New-TestHandoff($Card, $Before, $After, $Reverse, $TestCount = 0) {
+        $receipt = Join-Path $artifacts "claudeskills_$Card\local-skill.json"
+        Write-Utf8 $receipt (@{
+            name = "alpha-ops"; before = $Before; after = $After; reverse = $Reverse; offlineTests = $TestCount
+            patchCard = 1; patchHash = (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant()
+        } | ConvertTo-Json)
+        $digest = (Get-FileHash -LiteralPath $receipt).Hash.ToLowerInvariant()
+        Write-Utf8 (Join-Path $tempRepo "demo-skill\SKILL.md") "public revision $Card`n"
+        Invoke-Git $tempRepo @("commit", "-am", "change $Card", "-m", "Local-Skill-Handoff: $Card $digest") | Out-Null
+        return @{ CODEX_TASKBOARD_DEPLOY_TARGET_HEAD = (Invoke-Git $tempRepo @("rev-parse", "HEAD")); CODEX_TASKBOARD_DATA_DIR = $board }
+    }
+    $envG = New-TestHandoff 2 $expectedHash2 $expectedHash3 $false
+    # The final head need not itself carry the trailer.
+    Write-Utf8 (Join-Path $tempRepo "demo-skill\SKILL.md") "other public change`n"
+    Invoke-Git $tempRepo @("commit", "-am", "next change") | Out-Null
+    $envG.CODEX_TASKBOARD_DEPLOY_TARGET_HEAD = Invoke-Git $tempRepo @("rev-parse", "HEAD")
+    $res = Invoke-Script $tempDeployScript ($deployArgs + "-DryRun") $envG
+    Assert-True ($res.ExitCode -eq 0 -and $res.Output.Contains($expectedHash3)) "preview verified bundle: $($res.Output)"
+    Assert-True (Test-SamePath (Get-LinkTarget $linkPath) $releaseLocal2) "preview must keep previous entry"
+    $receiptG = Join-Path $artifacts "claudeskills_2\local-skill.json"
+    $pinned = [IO.File]::ReadAllText($receiptG)
+    Write-Utf8 $receiptG ($pinned + " ")
+    $res = Invoke-Script $tempDeployScript $deployArgs $envG
+    Assert-True ($res.ExitCode -ne 0 -and $res.Output.Contains("receipt digest mismatch")) "receipt must be pinned"
+    Write-Utf8 $receiptG $pinned
+    Write-Utf8 $patch "changed"
+    $res = Invoke-Script $tempDeployScript $deployArgs $envG
+    Assert-True ($res.ExitCode -ne 0 -and $res.Output.Contains("patch digest mismatch")) "changed patch must stop: $($res.Output)"
+    Write-Utf8 $patch $change
+    Write-Utf8 $original "newer"
+    $res = Invoke-Script $tempDeployScript $deployArgs $envG
+    Assert-True ($res.ExitCode -ne 0 -and [IO.File]::ReadAllText($original) -ceq "newer") "must preserve newer edits"
+    Write-Utf8 $original ""
+    $cleanJson = [IO.File]::ReadAllText($agySkillsJsonPath)
+    Write-Utf8 $agySkillsJsonPath "{invalid"
+    $res = Invoke-Script $tempDeployScript $deployArgs $envG
+    Assert-True ($res.ExitCode -ne 0 -and $res.Output.Contains("CONFLICT")) "client conflict must stop: $($res.Output)"
+    Assert-True ((Test-SamePath (Get-LinkTarget $linkPath) $releaseLocal2) -and [IO.File]::ReadAllText($original) -ceq "") "previous source and entry must survive failure"
+    Write-Utf8 $agySkillsJsonPath $cleanJson
+    $res = Invoke-Script $tempDeployScript $deployArgs $envG
+    Assert-True ($res.ExitCode -eq 0 -and $res.Output.Contains("clients verified")) "handoff should succeed: $($res.Output)"
+    $published = Get-LinkTarget $linkPath
+    Assert-True ($published.EndsWith($expectedHash3.Substring(0,8)) -and [IO.File]::ReadAllText($original) -ceq "verified`n") "source and entry must both switch"
+    Assert-True ([IO.File]::ReadAllText((Join-Path $codexSkillsDir "alpha-ops\empty.txt")) -ceq "verified`n") "client must see verified bytes"
+    Assert-True ([IO.File]::ReadAllText((Join-Path $vaultOpsDir "scripts\vault_ops.py")) -ceq "print('vault v2')`n") "other local edits must survive"
+    $res = Invoke-Script $tempDeployScript $deployArgs $envG
+    Assert-True ($res.ExitCode -eq 0 -and (Test-SamePath (Get-LinkTarget $linkPath) $published)) "repeat must not reapply"
+    # Simulate a power loss between moving the old source aside and placing the new source.
+    $saved = @(Get-ChildItem -LiteralPath $runtimeRoot -Directory -Filter ".previous-alpha-ops-*")
+    Assert-True ($saved.Count -eq 1) "retry must not create extra backups"
+    [IO.Directory]::Move($alphaOpsDir, (Join-Path $tempRoot "simulated-next"))
+    [IO.Directory]::Move($saved[0].FullName, (Join-Path $runtimeRoot ".pending-alpha-ops-$($envG.CODEX_TASKBOARD_DEPLOY_TARGET_HEAD)"))
+    $res = Invoke-Script $tempDeployScript ($deployArgs + "-DryRun") $envG
+    Assert-True ($res.ExitCode -eq 0 -and -not [IO.Directory]::Exists($alphaOpsDir)) "recovery preview must not move files"
+    $res = Invoke-Script $tempDeployScript $deployArgs $envG
+    Assert-True ($res.ExitCode -eq 0 -and [IO.File]::ReadAllText($original) -ceq "verified`n") "interrupted replacement must recover: $($res.Output)"
+    Write-Utf8 $original "later edit"
+    $res = Invoke-Script $tempDeployScript $deployArgs $envG
+    Assert-True ($res.ExitCode -ne 0 -and [IO.File]::ReadAllText($original) -ceq "later edit") "retry must not overwrite post-deploy changes"
+    Write-Utf8 $original "verified`n"
+    $envH = New-TestHandoff 3 $expectedHash3 $expectedHash2 $true
+    $res = Invoke-Script $tempDeployScript $deployArgs $envH
+    Assert-True ($res.ExitCode -eq 0 -and [IO.File]::ReadAllText($original) -ceq "") "verified reverse handoff: $($res.Output)"
+    Assert-True ((Get-LinkTarget $linkPath).EndsWith($expectedHash2.Substring(0,8))) "reverse must restore bundle"
+    $beforeFailure = Get-LinkTarget $linkPath
+    $badSuite = New-TestHandoff 4 $expectedHash2 $expectedHash3 $false 1
+    $res = Invoke-Script $tempDeployScript $deployArgs $badSuite
+    Assert-True ($res.ExitCode -ne 0 -and $res.Output.Contains("failed offline regression")) "missing offline suite must stop: $($res.Output)"
+    Assert-True (Test-SamePath (Get-LinkTarget $linkPath) $beforeFailure) "failed verification must restore previous snapshot"
+    Assert-True (Test-SamePath (Get-LinkTarget (Join-Path $codexSkillsDir "alpha-ops")) (Join-Path $beforeFailure "alpha-ops")) "failed verification must restore clients"
+    Assert-True ([IO.File]::ReadAllText($original) -ceq "") "failed verification must preserve source"
 
     # 13h: Corrupted .deploy-meta.json localSkillsHash mismatch must fail-closed on reuse
     $metaLocal2Path = Join-Path $releaseLocal2 ".deploy-meta.json"

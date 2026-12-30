@@ -62,6 +62,8 @@
   `~/.claude/skills-runtime/sync.local.json` 并完成四端自检。
   私有技能从本机配置的 `source` 打包，工作树里被忽略的同名副本不会随提交发布。
   [在隔离快照中核对私有技能](docs/sync-design.md#隔离核对私有技能)时，分别指定临时发布根和临时联接。
+  工作轮只能改候选树时，已验证的本机补丁可通过[看板发布交接](docs/sync-design.md#看板发布交接)随版本生效。
+  提交说明只引用本机交接单的编号和摘要。发布器核验实际入口、客户端和离线用例后才替换私有源，保留原目录。
 - Windows 上也可直接对当前目录预览、同步或检查 Cursor、Codex 与 Antigravity：
 
   ```powershell

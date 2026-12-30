@@ -364,7 +364,7 @@ function Test-ShouldSkipLocalSkillSegment {
 }
 
 function Get-LocalSkillRegularFiles {
-    param([Parameter(Mandatory)][string]$SourceDir)
+    param([Parameter(Mandatory)][string]$SourceDir, [switch]$RequirePlainTree)
 
     $fileMap = New-Object "System.Collections.Generic.SortedDictionary[string, object]" ([System.StringComparer]::Ordinal)
     $stack = New-Object "System.Collections.Generic.Stack[object]"
@@ -373,11 +373,13 @@ function Get-LocalSkillRegularFiles {
     while ($stack.Count -gt 0) {
         $current = $stack.Pop()
         $dirInfo = New-Object System.IO.DirectoryInfo($current.DirPath)
+        if ($RequirePlainTree -and ($dirInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Handoff refuses redirected directory: $($dirInfo.FullName)"
+        }
         foreach ($entry in $dirInfo.GetFileSystemInfos()) {
-            if (Test-ShouldSkipLocalSkillSegment -Name $entry.Name) {
-                continue
-            }
-            if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or
+                (Test-ShouldSkipLocalSkillSegment -Name $entry.Name)) {
+                if ($RequirePlainTree) { throw "Handoff refuses unverified entry: $($entry.FullName)" }
                 continue
             }
             $relPath = if ($current.RelPrefix) { $current.RelPrefix + "/" + $entry.Name } else { $entry.Name }
@@ -638,6 +640,8 @@ foreach ($line in ($treeList.StdOut -split "\r?\n")) {
 }
 
 $activeLocalSkills = @()
+$boardDeploy = $targetSource -eq "env:CODEX_TASKBOARD_DEPLOY_TARGET_HEAD"
+$interrupted = $null
 if ($resolvedLocalConfigPath) {
     try {
         $localConfig = [System.IO.File]::ReadAllText($resolvedLocalConfigPath) | ConvertFrom-Json
@@ -725,7 +729,13 @@ if ($resolvedLocalConfigPath) {
                 (Test-LocalSkillOverrideEnabled -LocalConfig $localConfig -SkillName $name)) {
                 $expandedSource = Get-NormalizedPath (Expand-PortablePath -PathValue $rawSource.Trim() -BasePath $localConfigDir)
                 if (-not (Test-Path -LiteralPath $expandedSource -PathType Container)) {
-                    throw "Local skill source directory not found: $name ($expandedSource)"
+                    # A killed publisher may have completed only the first of the two directory moves.
+                    $pending = Join-Path $resolvedRuntimeRoot ".pending-$name-$fullSha"
+                    if (-not $boardDeploy -or $interrupted -or -not [IO.Directory]::Exists($pending)) {
+                        throw "Local skill source directory not found: $name ($expandedSource)"
+                    }
+                    $interrupted = [pscustomobject]@{ Name = $name; Source = $expandedSource; Pending = $pending }
+                    $expandedSource = $pending
                 }
                 if (-not (Test-Path -LiteralPath (Join-Path $expandedSource "SKILL.md") -PathType Leaf)) {
                     throw "Local skill is missing SKILL.md: $name ($expandedSource)"
@@ -741,12 +751,6 @@ if ($resolvedLocalConfigPath) {
     }
 }
 
-$fingerprint = Get-LocalSkillsFingerprint -ActiveLocalSkills $activeLocalSkills
-$localSkillsHash = $fingerprint.Hash
-$localSkillNames = @($fingerprint.Names)
-$releaseId = if ($localSkillsHash) { "$shortSha-$($localSkillsHash.Substring(0, 8))" } else { $shortSha }
-$releaseDir = Get-NormalizedPath (Join-Path $releasesDir $releaseId)
-
 # Fail-closed preflight on LinkPath before any disk writes.
 $existingLink = Get-Item -LiteralPath $resolvedLinkPath -Force -ErrorAction SilentlyContinue
 $previousLinkTarget = $null
@@ -756,6 +760,22 @@ if ($null -ne $existingLink) {
     }
     $previousLinkTarget = Get-LinkTarget $existingLink
 }
+
+$fingerprint = Get-LocalSkillsFingerprint -ActiveLocalSkills $activeLocalSkills
+$localSkillsHash = $fingerprint.Hash
+$localSkillNames = @($fingerprint.Names)
+$handoff = $null
+if ($boardDeploy -and $previousLinkTarget -and $localSkillsHash) {
+    . (Join-Path $PSScriptRoot "local_skill_handoff.ps1")
+    $handoff = Get-LocalSkillHandoff
+    if ($handoff) {
+        $localSkillsHash = $handoff.After
+        Write-Host "[handoff] verified inputs for $($handoff.Name), expected bundle $localSkillsHash"
+    }
+}
+if ($interrupted -and -not $handoff) { throw "Missing verified handoff for interrupted source replacement" }
+$releaseId = if ($localSkillsHash) { "$shortSha-$($localSkillsHash.Substring(0, 8))" } else { $shortSha }
+$releaseDir = Get-NormalizedPath (Join-Path $releasesDir $releaseId)
 
 # Preflight on target release directory for idempotent reuse vs corruption.
 $reuseExistingRelease = $false
@@ -900,6 +920,12 @@ if ($reuseExistingRelease) {
             }
         }
 
+        if ($handoff) {
+            if ($fingerprint.Hash -eq $handoff.Before) {
+                Invoke-LocalSkillPatch (Join-Path $stagingDir $handoff.Name)
+            }
+            Assert-HandoffBundle $stagingDir $handoff.After
+        }
         $meta = [ordered]@{
             commit = $fullSha
             shortCommit = $shortSha
@@ -908,6 +934,7 @@ if ($reuseExistingRelease) {
             deployedAt = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", [System.Globalization.CultureInfo]::InvariantCulture)
             sourceRepo = $resolvedRepoRoot
         }
+        if ($handoff) { $meta["handoff"] = $handoff.Ticket }
         $metaJson = (($meta | ConvertTo-Json -Depth 5) -replace "`r`n", "`n") + "`n"
         [System.IO.File]::WriteAllText((Join-Path $stagingDir ".deploy-meta.json"), $metaJson, $utf8NoBom)
 
@@ -942,59 +969,74 @@ if ($reuseExistingRelease) {
     }
 }
 
-# Step 2: Safely switch LinkPath junction to the target release.
-if ($null -eq $existingLink) {
-    $linkParent = Split-Path -Parent $resolvedLinkPath
-    if ($linkParent -and -not (Test-Path -LiteralPath $linkParent -PathType Container)) {
-        New-Item -ItemType Directory -Path $linkParent -Force | Out-Null
-    }
-    New-Item -ItemType Junction -Path $resolvedLinkPath -Target $releaseDir | Out-Null
-    Write-Host "[link] created junction $resolvedLinkPath -> $releaseDir" -ForegroundColor Green
-} elseif ($previousLinkTarget -and (Test-SamePath $previousLinkTarget $releaseDir)) {
-    Write-Host "[link] OK -> $releaseDir (unchanged)"
-} else {
-    Remove-ExistingLink -TargetLinkPath $resolvedLinkPath
-    try {
-        New-Item -ItemType Junction -Path $resolvedLinkPath -Target $releaseDir | Out-Null
-    } catch {
-        if ($previousLinkTarget -and (Test-Path -LiteralPath $previousLinkTarget -PathType Container)) {
-            try {
-                New-Item -ItemType Junction -Path $resolvedLinkPath -Target $previousLinkTarget | Out-Null
-            } catch {
-                # Best effort rollback of previous link.
-            }
-        }
-        throw
-    }
-    Write-Host "[link] switched junction $resolvedLinkPath -> $releaseDir" -ForegroundColor Green
+if ($handoff) {
+    Assert-HandoffBundle $releaseDir $handoff.After
+    & (Join-Path $releaseDir "scripts\sync_skills.ps1") -Command Sync -Scope All -RepairLinks -DryRun `
+        -LocalConfigPath $resolvedLocalConfigPath -LegacySourcePaths $legacyPaths
+    if ($LASTEXITCODE -ne 0) { throw "Handoff client preflight failed" }
 }
 
-# Step 3: Run sync_skills.ps1 from the new snapshot to refresh all clients.
-if ($SkipSync) {
-    Write-Host "[sync] skipped (-SkipSync)"
+function Switch-Snapshot {
+    # Step 2: Safely switch LinkPath junction to the target release.
+    if ($null -eq $existingLink) {
+        $linkParent = Split-Path -Parent $resolvedLinkPath
+        if ($linkParent -and -not (Test-Path -LiteralPath $linkParent -PathType Container)) {
+            New-Item -ItemType Directory -Path $linkParent -Force | Out-Null
+        }
+        New-Item -ItemType Junction -Path $resolvedLinkPath -Target $releaseDir | Out-Null
+        Write-Host "[link] created junction $resolvedLinkPath -> $releaseDir" -ForegroundColor Green
+    } elseif ($previousLinkTarget -and (Test-SamePath $previousLinkTarget $releaseDir)) {
+        Write-Host "[link] OK -> $releaseDir (unchanged)"
+    } else {
+        Remove-ExistingLink -TargetLinkPath $resolvedLinkPath
+        try {
+            New-Item -ItemType Junction -Path $resolvedLinkPath -Target $releaseDir | Out-Null
+        } catch {
+            if ($previousLinkTarget -and (Test-Path -LiteralPath $previousLinkTarget -PathType Container)) {
+                try {
+                    New-Item -ItemType Junction -Path $resolvedLinkPath -Target $previousLinkTarget | Out-Null
+                } catch {
+                    # Best effort rollback of previous link.
+                }
+            }
+            throw
+        }
+        Write-Host "[link] switched junction $resolvedLinkPath -> $releaseDir" -ForegroundColor Green
+    }
+
+    # Step 3: Run sync_skills.ps1 from the new snapshot to refresh all clients.
+    if ($SkipSync) {
+        Write-Host "[sync] skipped (-SkipSync)"
+    } else {
+        $snapshotSyncScript = Join-Path $releaseDir "scripts\sync_skills.ps1"
+        if (-not (Test-Path -LiteralPath $snapshotSyncScript -PathType Leaf)) {
+            throw "Snapshot is missing scripts/sync_skills.ps1: $snapshotSyncScript"
+        }
+
+        $syncParams = @{
+            Command = "Sync"
+            Scope = "All"
+            RepairLinks = $true
+            LegacySourcePaths = $legacyPaths
+        }
+        if ($resolvedLocalConfigPath) {
+            $syncParams["LocalConfigPath"] = $resolvedLocalConfigPath
+        }
+
+        Write-Host "[sync] running snapshot sync_skills.ps1 -> $snapshotSyncScript"
+        $global:LASTEXITCODE = 0
+        & $snapshotSyncScript @syncParams
+        $syncExitCode = $LASTEXITCODE
+        if ($syncExitCode -ne 0) {
+            throw "Snapshot sync_skills.ps1 failed with exit code $syncExitCode"
+        }
+    }
+}
+
+if ($handoff) {
+    Complete-LocalSkillHandoff
 } else {
-    $snapshotSyncScript = Join-Path $releaseDir "scripts\sync_skills.ps1"
-    if (-not (Test-Path -LiteralPath $snapshotSyncScript -PathType Leaf)) {
-        throw "Snapshot is missing scripts/sync_skills.ps1: $snapshotSyncScript"
-    }
-
-    $syncParams = @{
-        Command = "Sync"
-        Scope = "All"
-        RepairLinks = $true
-        LegacySourcePaths = $legacyPaths
-    }
-    if ($resolvedLocalConfigPath) {
-        $syncParams["LocalConfigPath"] = $resolvedLocalConfigPath
-    }
-
-    Write-Host "[sync] running snapshot sync_skills.ps1 -> $snapshotSyncScript"
-    $global:LASTEXITCODE = 0
-    & $snapshotSyncScript @syncParams
-    $syncExitCode = $LASTEXITCODE
-    if ($syncExitCode -ne 0) {
-        throw "Snapshot sync_skills.ps1 failed with exit code $syncExitCode"
-    }
+    Switch-Snapshot
 }
 
 # Step 4: Clean up old releases beyond KeepReleases, never removing the active release.

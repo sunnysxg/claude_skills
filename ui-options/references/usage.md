@@ -15,9 +15,17 @@ node <core> build config.json --new-surface "首次增加收藏面板" --out com
 `node <core> verify pending.html --out compare.html --shot "#player"`。省略 `--out` 时通过后原地更新。
 待检包没有核验记录和摘要，不能交付。跨机只带允许离开项目的样例和代码，不能带真实私有数据。
 
-只打包需要 Node 20+，核验另需本机 Chrome（可用 `CHROME_BIN` 指定）和 playwright-core 1.48+。
-按 `PLAYWRIGHT_MODULE_PATH`（包目录或入口文件）、调用项目的 node_modules、Node 和 Codex 运行时查找。
-无需全局安装。回归在技能仓运行 `node --test ui-options/tests/core.test.mjs`。
+只打包需要 Node 20+。核验另需本机 Chrome（可用 `CHROME_BIN` 指定）和 **playwright-core 1.x 正式版，最低 1.64.0**。
+旧版在拦截 Service Worker 注册时会读取沙箱禁止访问的 `navigator.serviceWorker`，导致正常页面也报错。
+
+- 默认从当前项目、技能目录的 Node 模块搜索路径、Node 和 Codex 运行时、`~/.cache/ui-options/node_modules` 中
+  依次选取首个可用的兼容包。旧版或损坏的包会跳过。核验过程不联网安装依赖。
+- 若都没有，可在项目中安装，或在 PowerShell / Bash 运行
+  `npm install --prefix "$HOME/.cache/ui-options" --ignore-scripts playwright-core@1.66.1`，供多个项目共用。
+- 设置 `PLAYWRIGHT_MODULE_PATH` 后只用指定的包目录或入口文件（`index.js`、`index.mjs`）。
+  路径错误或版本不符时直接报错，清除此变量即可恢复自动查找。
+
+回归在技能仓运行 `node --test ui-options/tests/core.test.mjs`。
 
 ## 公共字段与入口
 
@@ -51,6 +59,7 @@ node <core> build config.json --new-surface "首次增加收藏面板" --out com
 
 核验在离线、不透明源的桌面和手机视口中分别打开深浅两色。截图选择器每栏须唯一且有可见面积，裁图保留当前滚动位置，
 例如 `compare-1-390x844-dark.png`。有一项失败就不写新结果。Safari 15 检查是脚本和样式静态筛查。
+打包时外壳和沙箱函数源码统一用 LF，同一份输入在 LF 和 CRLF 检出中生成相同的待检文件。
 `verifyUiOptionsHtmlMeta(html)` 返回布尔值，`computeUiOptionsContentSha256(html)` 按 v1 合同归一 CRLF、替换元信息块后计算摘要。
 摘要可发现内容漂移，不能证明作者身份。只提取来自可信仓库的存档。
 

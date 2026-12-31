@@ -4,6 +4,8 @@ import { sandbox } from "./sandbox_shim.mjs";
 import { json, metaTag, validateIdentity } from "./meta_signature.mjs";
 
 const read = path => readFileSync(path, "utf8");
+// Function.toString preserves checkout CRLF. Normalize before JSON can escape the shim's CRs.
+const scriptSource = fn => fn.toString().replaceAll("\r\n", "\n");
 const safeScript = text => text.replace(/<\/script/gi, "<\\/script");
 const safeStyle = text => text.replace(/<\/style/gi, "<\\/style");
 
@@ -67,7 +69,7 @@ export function buildUiOptionsHtml(config, dir = process.cwd()) {
   });
   for (const addon of addons) if (!/^[\w-]+$/.test(addon.id) || !addon.label) throw Error("需要微调 id 和 label");
   const payload = { identity, summary, scenes: items, shared, addons, responses: responses ?? (mode === "static-inline" ? {} : null),
-    shim: sandbox.toString(), readyScript: config.readyScript && safeScript(config.readyScript) };
+    shim: scriptSource(sandbox), readyScript: config.readyScript && safeScript(config.readyScript) };
   return '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' data: blob:; style-src \'unsafe-inline\' data:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src data: blob:; frame-src about:; form-action \'none\'">' +
@@ -75,7 +77,7 @@ export function buildUiOptionsHtml(config, dir = process.cwd()) {
     '<body><header><div><h1></h1><p id="reason" hidden></p></div><button id="size">手机宽度</button><button id="theme"></button></header>' +
     '<main></main><footer hidden></footer><template><section><article><div><h2></h2><p></p></div><button>重置</button></article>' +
     '<iframe sandbox="allow-scripts"></iframe></section></template>' +
-    '<script type="application/json" id="ui-payload">' + json(payload) + '</script><script>(' + shell.toString() + ')()</script></body></html>';
+    '<script type="application/json" id="ui-payload">' + json(payload) + '</script><script>(' + scriptSource(shell) + ')()</script></body></html>';
 }
 
 function shell() {

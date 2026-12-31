@@ -1,21 +1,51 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, resolve, delimiter } from "node:path";
+import { pathToFileURL } from "node:url";
 import { matrix, readBundle, verifiedHtml } from "./meta_signature.mjs";
 
-export async function withChrome(run) {
+async function loadChromium() {
   const env = process.env;
   const require = createRequire(import.meta.url);
   const caller = createRequire(resolve("ui-options.cjs"));
   const paths = [...caller.resolve.paths("playwright-core"), ...require.resolve.paths("playwright-core"),
     join(dirname(process.execPath), "node_modules"), join(dirname(process.execPath), "../lib/node_modules"),
     ...(env.NODE_PATH || "").split(delimiter), env.APPDATA && join(env.APPDATA, "npm/node_modules"),
-    join(homedir(), ".cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules")];
-  const modulePath = env.PLAYWRIGHT_MODULE_PATH || paths.filter(Boolean)
-    .map(path => join(path, "playwright-core")).find(existsSync);
-  if (!modulePath) throw Error("找不到 playwright-core，请设置 PLAYWRIGHT_MODULE_PATH");
-  const { chromium } = require(resolve(modulePath));
+    join(homedir(), ".cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules"),
+    join(homedir(), ".cache/ui-options/node_modules")];
+  const override = env.PLAYWRIGHT_MODULE_PATH;
+  const candidates = override ? [resolve(override)]
+    : paths.filter(Boolean).map(path => resolve(path, "playwright-core"));
+  const failures = [];
+  for (const path of new Set(candidates)) {
+    if (!existsSync(path)) {
+      if (override) failures.push("PLAYWRIGHT_MODULE_PATH 不存在：" + path);
+      continue;
+    }
+    try {
+      const entry = require.resolve(path);
+      const { name, version } = JSON.parse(readFileSync(join(dirname(entry), "package.json"), "utf8"));
+      // Before 1.64, serviceWorkers: "block" reads navigator.serviceWorker in opaque origins.
+      const release = /^1\.(\d+)\.\d+$/.exec(version);
+      if (name !== "playwright-core" || !release || Number(release[1]) < 64)
+        throw Error(name + "@" + version + " 不符合离线沙箱要求");
+      const { default: playwright } = await import(pathToFileURL(entry).href);
+      const chromium = playwright?.chromium;
+      if (typeof chromium?.launch !== "function") throw Error("缺少 chromium.launch");
+      return chromium;
+    } catch (error) {
+      failures.push((override ? "PLAYWRIGHT_MODULE_PATH " : "") + path + "：" + error.message);
+    }
+  }
+  throw Error(["未找到可用的 playwright-core，离线沙箱需要 1.64.0 及以上的 1.x 正式版。", ...failures,
+    override ? "请修正 PLAYWRIGHT_MODULE_PATH（兼容包目录或入口文件），或取消设置以自动查找。"
+      : '请设置 PLAYWRIGHT_MODULE_PATH 指向兼容包目录或入口文件，或运行 npm install --prefix "$HOME/.cache/ui-options" --ignore-scripts playwright-core@1.66.1'].join("\n"));
+}
+
+export async function withChrome(run) {
+  const chromium = await loadChromium();
+  const env = process.env;
   const candidates = process.platform === "win32"
     ? [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA].filter(Boolean)
       .map(dir => join(dir, "Google/Chrome/Application/chrome.exe"))

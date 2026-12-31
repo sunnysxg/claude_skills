@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildUiOptionsHtml, computeUiOptionsContentSha256, verifyUiOptionsHtmlMeta } from "../scripts/ui-options-core.mjs";
 import { withChrome } from "../scripts/verify.mjs";
 
@@ -164,6 +164,7 @@ test("self-contained-pages and new-surface: first head script sees storage, reas
 
 const broken = [
   ["pageerror", 'throw Error("broken");', /broken/],
+  ["application access to serviceWorker", "void navigator.serviceWorker", /pageerror: .*serviceWorker/],
   ["console", 'console.error("alarm");', /alarm/],
   ["error attribute", "document.documentElement.dataset.error='bad'", /data-error/],
   ["timeout", "delete document.documentElement.dataset.ready", /Timeout/],
@@ -249,4 +250,47 @@ test("isolated Git archive: apply changed files, promote approved source and pre
     assert.ok(hits.includes(expected), hits);
   for (const file of ["Panel.v1.tsx", "Panel.variant-green.css", "foo.js", "switch.ts"]) rmSync(join(work, "src", file));
   cli("check-clean", "src");
+});
+
+test("verify rejects a second navigation from the shell", () => {
+  const extra = '<script>location.href="https://preview.invalid/extra"</script>';
+  write("navigation.html", buildUiOptionsHtml(sample).replace("</body>", extra + "</body>"));
+  assert.match(reject("verify", "navigation.html"), /未覆盖的请求：https:\/\/preview\.invalid\/extra/);
+  assert.equal(verifyUiOptionsHtmlMeta(read("navigation.html")), false);
+});
+
+test("LF and CRLF sources produce identical HTML, including the JSON-encoded shim", async () => {
+  async function bundle(dir, eol) {
+    mkdirSync(join(work, dir));
+    for (const name of ["compare_shell.mjs", "sandbox_shim.mjs", "meta_signature.mjs"]) {
+      const source = readFileSync(new URL("../scripts/" + name, import.meta.url), "utf8");
+      write(join(dir, name), source.replace(/\r?\n/g, eol));
+    }
+    const mod = await import(pathToFileURL(join(work, dir, "compare_shell.mjs")).href);
+    return mod.buildUiOptionsHtml(sample);
+  }
+  assert.equal(await bundle("crlf", "\r\n"), await bundle("lf", "\n"));
+});
+
+test("Playwright discovery skips old packages but honors explicit directory and file overrides", () => {
+  const cwd = join(work, "caller");
+  const old = join(cwd, "node_modules/playwright-core");
+  const current = join(work, "node_modules/playwright-core");
+  // Stop at launch to test resolution independently of other installed copies and Chrome.
+  for (const [dir, version] of [[old, "1.62.1"], [current, "1.64.0"]]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "playwright-core", version }));
+    writeFileSync(join(dir, "index.js"), 'exports.chromium = { launch() { throw Error("selected ' + version + '") } };');
+  }
+  write("dependency.html", buildUiOptionsHtml(sample));
+  function verify(path) {
+    const env = { ...process.env, PLAYWRIGHT_MODULE_PATH: path, CHROME_BIN: process.execPath };
+    const result = spawnSync(process.execPath, [core, "verify", "../dependency.html"], { cwd, env, encoding: "utf8" });
+    assert.equal(result.status, 1, result.error?.message);
+    return result.stderr;
+  }
+  assert.match(verify(""), /selected 1\.64\.0/);
+  assert.match(verify(join(current, "index.js")), /selected 1\.64\.0/);
+  assert.match(verify(old), /1\.64\.0.*PLAYWRIGHT_MODULE_PATH.*1\.62\.1/s);
+  assert.match(verify(join(cwd, "missing")), /PLAYWRIGHT_MODULE_PATH 不存在.*missing/);
 });

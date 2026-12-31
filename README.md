@@ -25,7 +25,7 @@
 | `session-search` | 直接搜 Claude、Codex、Antigravity、Cursor 的[原始对话记录](session-search/SKILL.md)，不用事先归档；在看板项目机上连模型机的 Claude 记录一起搜，给出时间、原话片段、看板卡号和续聊命令 |
 | `steelman` | 双向钢人压力测试：复述用户立场（Rapoport 法则，不阻塞）→ 正反最强论证 → 关键变量 → 只问一题（等回答）→ 给判断；立场不清先转 grilling；反谄媚机制 |
 | `taskboard` | 操作 SeraCC 与无影待办看板。按卡号读正文和评论时，`taskctl` 自动跨板并标明来源。认领、改状态和发评论在目标看板用 `taskctl`，建卡落点、双边查找与数据边界见 [跨看板路由](taskboard/references/cross-board.md)。默认等待认领、待立项例外、共同讨论可留空验收标准和跨项目挂父卡见 [建卡规则](taskboard/SKILL.md#建卡)。给已有卡补挂父卡并同时选对接人，见 [旧卡补挂与交接](taskboard/references/fork-cli.md#旧卡补挂与交接)。子卡停住时父卡怎么处理见 [子卡停住](taskboard/references/fork-cli.md#子卡停住)，子卡全部结了怎么汇报见 [家族收口](taskboard/references/fork-cli.md#家族收口)。Antigravity 写入与终端续聊见 [会话归属与写入方标识](taskboard/SKILL.md#会话归属与写入方标识)。卡片描述和评论的公式写法见 [正文中的 LaTeX 公式](taskboard/SKILL.md#正文中的-latex-公式)。SKILL.md 保留通用规矩与按 prompt 原文判轮次的路由，普通调研材料的目录、网页入口和提交边界见「材料交付」。人手交付、讨论卡交回、原理留档页各在 `references/`，验收标准怎么写见 [两层验收标准](taskboard/SKILL.md#两层验收标准)，交付时怎么交见 [交汇报](taskboard/SKILL.md#交汇报)。自动轮以当轮派发或投递指令为准 |
-| `ui-options` | 用户要比较界面方案或说「做个 demo」「给这个做个 demo」时，从项目真页面或真组件出发，只有全新界面才从零画。现状和方案共用一个离线对比页，页首写明改动范围，模拟数字就地标注。看板汇报只在题目里放一次链接，各选项直接嵌局部截图，选定后回写。生成命令和草稿位置见 [使用说明](ui-options/SKILL.md) |
+| `ui-options` | 要比较界面或「做个 demo」时，在业务源码做变体，共用一页离线预览。只有尚无页面才用 `--new-surface` 说明原因。Chrome 核验后在选项里嵌入局部截图，选定后用 `promote` 提取源码、`check-clean` 查残留。见[交付方式](ui-options/SKILL.md)和[跨项目命令](ui-options/references/usage.md) |
 | `zettel-distill` | 点名才跑。从本次会话精选 ≤3 条概念或判断，实查编号后提议挂到哪张卡下或另开新根，逐条说明邻近卡为什么相关。只在必要时建议升号或下沉，跨树共享的论据只打双链。用户拍板后经本机 `vault-ops` 写入并回读，不回即不提卡 |
 
 ## 部署

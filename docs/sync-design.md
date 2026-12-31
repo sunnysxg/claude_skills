@@ -485,7 +485,7 @@ Hermes 自主的技能维护（curator、后台复盘）不改它，只有用户
 
 候选的首批 skill：`article-ingest`（Linux 本机抓取，gate 客户端本来就在 Lightsail）、
 `hv-analysis`、`grilling`、`steelman`。不给的：`taskboard`
-（看板只在 SeraCC 本机）、`session-search`、`neat-freak`（依赖支持客户端的对话记录与记忆）、`ui-options`（依赖桌面侧栏渲染）。
+（看板只在 SeraCC 本机）、`session-search`、`neat-freak`（依赖支持客户端的对话记录与记忆）、`ui-options`（完整流程需要项目真界面、浏览器截图和看板草稿目录，桌面侧栏可选）。
 
 **不做的代价与门槛。** 当下没有 Hermes 必须用的新 skill；按需把单个 skill 手动拷进
 `skills/local/` 仍然可行，代价是会像 SOUL.md 一样悄悄过期。触发实施的门槛：出现第二个要给
